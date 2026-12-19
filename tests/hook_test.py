@@ -1,0 +1,21 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+import hook
+
+MANIFEST = '<manifest>\n    <application android:label="x">\n    </application>\n</manifest>'
+out = hook.patch_manifest(MANIFEST)
+assert out.count("org.nodoomscroll.BlockerService") == 1
+assert out.index("<queries>") < out.index("<application"), "queries must precede application"
+assert out.index("BlockerService") < out.index("</application>"), "service must be inside application"
+assert hook.patch_manifest(out) == out, "patching twice must change nothing"
+assert out.count("BIND_ACCESSIBILITY_SERVICE") == 1 and 'android:exported="false"' in out
+try:
+    hook.patch_manifest("<application></application></application>")
+    raise SystemExit("two </application> must be refused")
+except RuntimeError:
+    pass
+assert "VERSION_17" in hook.patch_gradle("sourceCompatibility JavaVersion.VERSION_1_8")
+assert hook.patch_gradle("JavaVersion.VERSION_21") == "JavaVersion.VERSION_21"
+print("hook: 8 checks passed")
