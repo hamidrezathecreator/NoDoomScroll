@@ -19,6 +19,7 @@ See TESTING.md and CHANGES.md.
 ## Build
 See BUILD.md (GitHub Actions needs no installs). On Linux or WSL with JDK 17:
     pip install buildozer==1.6.0 cython
+    python3 tools/patch_buildozer.py
     buildozer android debug
 
 ## Tests

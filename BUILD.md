@@ -20,6 +20,7 @@ Signed release builds are optional: add the secrets `KEYSTORE_BASE64`, `KEYSTORE
     sudo apt-get install -y git zip unzip openjdk-17-jdk python3-pip autoconf automake libtool \
         libtool-bin pkg-config zlib1g-dev cmake libffi-dev libssl-dev libltdl-dev
     pip install buildozer==1.6.0 cython setuptools
+    python3 tools/patch_buildozer.py   # buildozer 1.6.0 picks an uninstallable pre-release build-tools
     buildozer android debug
 The APK appears in `bin/`. Run the tests first (see README.md, "Tests").
 
@@ -33,4 +34,6 @@ The APK appears in `bin/`. Run the tests first (see README.md, "Tests").
 - Open the failed step in the Actions log and read the last 40 lines.
 - "manifest layout changed" comes from `hook.py`: the python-for-android template moved. The hook was
   checked against p4a 2026.5.9, the version pinned in `buildozer.spec`; keep that pin.
+- "Failed to find package build-tools;38.0.0rc2" or "Aidl not found": buildozer 1.6.0 chose a pre-release
+  SDK component. `tools/patch_buildozer.py` fixes it (the workflow runs it for you; on your own machine run it once).
 - Licence or SDK download errors are usually a network hiccup: run the workflow again.

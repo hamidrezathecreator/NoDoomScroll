@@ -1,6 +1,9 @@
 # Changes in this revision
 
 ## Latest
+- First CI run: tests passed; the build stopped in buildozer's SDK setup (it chose pre-release
+  `build-tools;38.0.0rc2`, which sdkmanager cannot install). Added `tools/patch_buildozer.py` (skips
+  pre-releases, idempotent, tested in `tests/patch_test.py`) and run it in the workflow.
 - Emergency history (spec 10, Budget): the last 7 days of requests and sessions, shown in Settings.
   Pure function `ui/compare.history`, tested.
 - Notification permission is now asked in setup, step 6, with the reason shown, only when it is missing.
