@@ -1,5 +1,8 @@
+import threading
+
 from android.permissions import Permission, request_permissions
 from jnius import autoclass
+from kivy.clock import Clock
 
 from ui.shell import EMPTY, Shell
 
@@ -12,8 +15,9 @@ AndroidSettings = autoclass("android.provider.Settings")
 LISTS = ("apps", "browsers", "windows", "selected", "pendingList", "stats")
 SLOW = ("apps", "browsers", "stats")  # only sent when asked for; the last copy is kept in between
 STRINGS = ("baseline", "next", "closes", "trial", "today", "activated", "error")
+LONGS = ("nowEpoch", "closesEpoch", "nextEpoch", "restrictEnd", "sessionEnd", "trialEpoch")
 NUMBERS = ("remaining", "budget", "reset", "level", "nowMinute", "baselineDay")
-FLAGS = ("protected", "connected", "enabled", "faulted", "advanced", "on", "notifications")
+FLAGS = ("protected", "connected", "enabled", "faulted", "advanced", "on", "notifications", "stoic")
 
 
 class NoDoomScrollApp(Shell):
@@ -31,6 +35,7 @@ class NoDoomScrollApp(Shell):
             return dict(before, unreachable=True, protected=False, connected=False)
         state = {k: out.getString(k) or "" for k in STRINGS}
         state.update({k: out.getInt(k) for k in NUMBERS})
+        state.update({k: int(out.getLong(k)) for k in LONGS})
         state.update({k: out.getBoolean(k) for k in FLAGS})
         for key in LISTS:
             values = out.getStringArrayList(key)
@@ -59,9 +64,26 @@ class NoDoomScrollApp(Shell):
     def ask_notifications(self):  # from setup, with a reason shown, not at first launch
         request_permissions([Permission.POST_NOTIFICATIONS], lambda *_: (self.send("state"), self.draw()))
 
+    def load_apps(self):
+        """Listing every installed app takes a while on a phone with many of them, so it runs off the UI thread."""
+        if getattr(self, "loading", False):
+            return
+        self.loading = True
+
+        def work():
+            state = self.call("apps")
+            Clock.schedule_once(lambda _dt: self.loaded(state))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def loaded(self, state):
+        self.loading = False
+        self.apps_loaded(state)
+
     def on_resume(self):
-        self.send("apps")
+        self.send("state")
         self.draw()
+        self.load_apps()  # installs and uninstalls happen while the app is away
 
 
 if __name__ == "__main__":

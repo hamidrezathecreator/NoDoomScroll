@@ -20,7 +20,7 @@ public class Engine {
     public boolean faulted;
     private final Set<String> exempt;
 
-    Instant firstActivation, zoneUntil;
+    Instant firstActivation, zoneUntil, restrictUntil;
     ZoneId oldZone;
     LocalDate budgetDay;
     int spent, sessions;
@@ -80,8 +80,9 @@ public class Engine {
             return settings.apps().contains(app)
                     ? Decision.BLOCKED_BUDGET_EXHAUSTED : Decision.ALLOWED_NOT_PROTECTED;
         tick(now);
-        if (!settings.on() || !settings.apps().contains(app)) return Decision.ALLOWED_NOT_PROTECTED;
-        boolean scheduled = open(now, zone)
+        boolean locked = restrictedUntil(now) != null;
+        if (!settings.apps().contains(app) || (!settings.on() && !locked)) return Decision.ALLOWED_NOT_PROTECTED;
+        boolean scheduled = !locked && open(now, zone)
                 && (zoneUntil == null || !now.isBefore(zoneUntil) || open(now, oldZone));
         if (scheduled) return Decision.ALLOWED_SCHEDULED;
         if (app.equals(sessionApp) && boot == sessionBoot && now.isBefore(sessionEnd))
@@ -90,30 +91,79 @@ public class Engine {
                 ? Decision.BLOCKED_OUTSIDE_WINDOW : Decision.BLOCKED_BUDGET_EXHAUSTED;
     }
 
-    /** Next time a window is open, searching 8 days; null if none. */
+    private static final LocalDateTime MONDAY = LocalDateTime.of(2024, 1, 1, 0, 0);
+    private Settings weekFor;
+    private BitSet week;
+
+    /** Every minute of the week covered by a window, rebuilt only when the settings change. */
+    private BitSet week() {
+        if (weekFor != settings) {
+            var bits = new BitSet(7 * 1440);
+            for (int i = 0; i < 7 * 1440; i++) {
+                var t = MONDAY.plusMinutes(i);
+                if (settings.windows().values().stream().anyMatch(w -> w.contains(t))) bits.set(i);
+            }
+            week = bits;
+            weekFor = settings;
+        }
+        return week;
+    }
+
+    private boolean openAt(LocalDateTime t) {
+        return week().get((t.getDayOfWeek().getValue() - 1) * 1440 + t.getHour() * 60 + t.getMinute());
+    }
+
+    /**
+     * Next time access opens, searching 8 days; null if none. While a focus lock runs, the search starts
+     * when it ends.
+     */
     public LocalDateTime nextOpen(Instant now, ZoneId zone) {
-        var t = LocalDateTime.ofInstant(now, zone).withSecond(0).withNano(0);
+        Instant from = restrictedUntil(now) == null ? now : restrictUntil;
+        var exact = LocalDateTime.ofInstant(from, zone).withNano(0);
+        var t = exact.withSecond(0);
+        if (from != now && openAt(t)) return exact; // the lock ends inside an open window
         for (int i = 1; i <= 8 * 1440; i++) {
             var at = t.plusMinutes(i);
-            if (settings.windows().values().stream().anyMatch(w -> w.contains(at))) return at;
+            if (openAt(at)) return at;
         }
         return null;
     }
 
-    /** If a window is open now, the first minute it is not (searching 8 days); null if not open or never closes. */
+    /** If access is open now, the first minute it is not (searching 8 days); null if not open or never closes. */
     public LocalDateTime closesAt(Instant now, ZoneId zone) {
-        if (!open(now, zone)) return null;
+        if (!open(now, zone) || restrictedUntil(now) != null) return null;
         var t = LocalDateTime.ofInstant(now, zone).withSecond(0).withNano(0);
         for (int i = 1; i <= 8 * 1440; i++) {
             var at = t.plusMinutes(i);
-            if (settings.windows().values().stream().noneMatch(w -> w.contains(at))) return at;
+            if (!openAt(at)) return at;
         }
         return null;
     }
 
     private boolean open(Instant now, ZoneId zone) {
-        var t = LocalDateTime.ofInstant(now, zone);
-        return settings.windows().values().stream().anyMatch(w -> w.contains(t));
+        return openAt(LocalDateTime.ofInstant(now, zone));
+    }
+
+    // ---- focus lock ----
+
+    /** Blocks every protected app from now until now + minutes, whatever the windows say. It only ever grows. */
+    public void restrictFor(int minutes, Instant now) {
+        tick(now);
+        if (minutes < 1 || minutes > 1440) throw new IllegalArgumentException("choose 1 minute to 24 hours");
+        if (settings.apps().isEmpty()) throw new IllegalArgumentException("protect at least one app first");
+        Instant end = now.plus(Duration.ofMinutes(minutes));
+        if (restrictUntil == null || end.isAfter(restrictUntil)) restrictUntil = end;
+    }
+
+    /** The end of a running focus lock, or null. */
+    public Instant restrictedUntil(Instant now) {
+        return restrictUntil != null && now.isBefore(restrictUntil) ? restrictUntil : null;
+    }
+
+    /** The end of the running emergency session on this boot, or null. */
+    public Instant sessionEndsAt(Instant now, int boot) {
+        return sessionApp != null && boot == sessionBoot && sessionEnd != null && now.isBefore(sessionEnd)
+                ? sessionEnd : null;
     }
 
     // ---- budget and wait ----

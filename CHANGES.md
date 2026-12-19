@@ -1,3 +1,58 @@
+# Changes, round 3: Stoic quotes
+
+- **Block screen shows a Stoic quote** from `ui/quotes.json` (25 quotes: Seneca, Marcus Aurelius, Epictetus),
+  with the author and the work and section underneath, e.g. "Meditations \u00B7 2.5". `Quotes.java` reads `work` and
+  `section` when they are there; older files with only text and author still load.
+- **Settings > Stoic quotes** (on by default). Off shows a plain "Why are you here?" instead of a quote. It is a
+  display preference, stored in the enforcement process (`Bridge` method `stoic`, state key `stoic`), so it
+  applies at once and is not subject to the delay for loosening changes.
+- **Block screen type and spacing:** the quote is set in Regular at 28/24/21 sp (by length) with 1.3x line
+  spacing and balanced line breaks, author at 16 sp, source at 13 sp. Content is centred vertically when it is
+  short and scrolls when it is long (large font sizes). More space between the quote, the app icon, the reason
+  and the countdown. The reason and facts lines got 1.25x line spacing.
+- Tests: `QuotesTest` (11) now also checks the source line and that the shipped file gives 25 quotes. The test
+  class was renamed from `QT` to match its file name. Compiled against an API 33 `android.jar`; not run on a device.
+
+# Changes, round 2 (after first device test)
+
+Feedback: slow, no search in setup, window times too hard to set, no way to lock myself now, no countdowns,
+and quotes instead of the old block-screen headline.
+
+## Speed
+- The installed-app list (icons, labels, history) loads on a background thread. The first screen no longer
+  waits for it; the list shows "Loading your apps…" until it arrives.
+- Toggling an app no longer rebuilds the whole page. List is 30 rows at a time, search waits for a pause in typing.
+- `Engine` keeps the week as a precomputed minute bitmap, rebuilt only when settings change. "Next window" and
+  "closes at" were minute-by-minute scans through streams on every Bridge call and every second of the block
+  screen. `Bridge` reads trusted time once per call instead of 13 times.
+- Accessibility events are debounced (one check per 120 ms burst). The block screen no longer reads the
+  database before drawing.
+
+## Interface
+- Search is pinned above the list in setup and on the Apps tab, outlined, with an icon and a clear button. The
+  keyboard resizes the window instead of covering it. Continue and Back are pinned below the list in setup.
+- Window times use scrolling wheels (hours and minutes), like a phone alarm. Drag, flick or tap a row.
+  Budget reset time uses the same wheels. The wheels sit outside the scrolling part of the sheet.
+- **Restrict me now** (Home): pick a length on wheels (5 minutes to 12 hours, presets 15 m to 4 h). Every
+  protected app is blocked for that long, inside a window or not, even with protection off. It cannot be
+  cancelled or shortened, only extended. Emergency access still works. It survives reboot (state format v2,
+  v1 still loads). Counted as a tightening change, so it applies at once.
+- Live countdowns, ticking each second without redrawing: time to window close or open, focus lock, emergency
+  session, trial end, each pending change. The block screen shows time until access returns.
+  The service sends deadlines as epoch seconds on trusted time; the UI only subtracts.
+
+## Block screen
+- The "STOP. WHY ARE YOU HERE?" headlines are gone. A quote from `ui/quotes.json` is shown instead, with its
+  author. `Quotes.java` accepts a list of strings, a list of objects (`quote`/`text`/`content`, `author`/`by`/
+  `source`) or an object holding such a list. Over-long entries (more than 320 characters) are skipped.
+  Built-in lines are used until the file has been unpacked.
+  **`ui/quotes.json` is a six-line placeholder. Replace it with your file.**
+
+## Tests
+- `EngineTest`: 68 checks (16 new: focus lock, codec, session end). `QuotesTest.java` (9, needs org.json).
+  `ui_interact_test.py` (needs Kivy and a display): search filtering, toggle without redraw, wheel drag.
+- Java compiles against an API 33 `android.jar`. Still not run on a device.
+
 # Changes in this revision
 
 ## Latest

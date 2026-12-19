@@ -4,6 +4,7 @@ from kivy.metrics import dp
 from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.label import Label
+from kivy.uix.textinput import TextInput
 from kivy.uix.widget import Widget
 
 from . import theme as T
@@ -177,3 +178,70 @@ def bottom_sheet(t):
     for minutes in (1, 2, 5):
         sheet.add_widget(button(t, f"{minutes} min", "secondary" if minutes < 5 else "primary"))
     return sheet
+
+
+def span(seconds):
+    """4000 -> '1h 06m 40s'. Used for every countdown, so they all read the same."""
+    seconds = max(0, int(seconds))
+    d, h, m, x = seconds // 86400, seconds % 86400 // 3600, seconds % 3600 // 60, seconds % 60
+    if d:
+        return f"{d}d {h}h {m:02d}m"
+    if h:
+        return f"{h}h {m:02d}m {x:02d}s"
+    if m:
+        return f"{m}m {x:02d}s"
+    return f"{x}s"
+
+
+def stack(spacing=8):
+    box = BoxLayout(orientation="vertical", spacing=dp(spacing), size_hint_y=None)
+    box.bind(minimum_height=box.setter("height"))
+    return box
+
+
+class Glass(Widget):
+    """Magnifying glass, drawn so it needs no icon font."""
+    def __init__(self, color, **kw):
+        super().__init__(size_hint=(None, None), size=(dp(24), dp(24)), pos_hint={"center_y": .5}, **kw)
+        self.color = color
+        self.bind(pos=self.draw, size=self.draw)
+
+    def draw(self, *_):
+        self.canvas.clear()
+        x, y = self.x, self.y
+        with self.canvas:
+            Color(*self.color)
+            Line(circle=(x + dp(10), y + dp(14), dp(7)), width=dp(1.6))
+            Line(points=[x + dp(15), y + dp(9), x + dp(21), y + dp(3)], width=dp(1.8), cap="round")
+
+
+class SearchBox(BoxLayout):
+    """Outlined search field with an icon and a clear button. Calls on_text(query) as the person types."""
+    def __init__(self, t, text, on_text, hint="Search apps", **kw):
+        super().__init__(size_hint_y=None, height=dp(52), spacing=dp(8), padding=(dp(14), 0, dp(4), 0), **kw)
+        self.t = t
+        paint(self, t["surface"], 14)
+        self.add_widget(Glass(t["muted"]))
+        self.input = TextInput(text=text, hint_text=hint, multiline=False, write_tab=False,
+                               background_color=(0, 0, 0, 0), background_normal="", background_active="",
+                               foreground_color=t["text"], hint_text_color=t["muted"], cursor_color=t["accent"],
+                               font_name=T.REGULAR, font_size="16sp", padding=(0, dp(15), 0, dp(15)),
+                               input_type="text")
+        self.input.bind(text=lambda w, v: (self.clear.setter("opacity")(self.clear, 1 if v else 0), on_text(v)),
+                        focus=lambda *_: self.outline())
+        self.add_widget(self.input)
+        self.clear = Tap(size_hint=(None, 1), width=dp(44), opacity=1 if text else 0)
+        self.clear.add_widget(text_label(t, "×"))
+        self.clear.bind(on_release=lambda *_: setattr(self.input, "text", ""))
+        self.add_widget(self.clear)
+        self.bind(pos=self.outline, size=self.outline)
+
+    def outline(self, *_):
+        self.canvas.after.clear()
+        with self.canvas.after:
+            Color(*self.t["accent" if self.input.focus else "raised"])
+            Line(rounded_rectangle=(self.x, self.y, self.width, self.height, dp(14)), width=dp(1.4))
+
+
+def text_label(t, value):
+    return text(t, value, "title", "muted", align="center", pos_hint={"center_y": .5})

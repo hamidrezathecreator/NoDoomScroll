@@ -4,12 +4,14 @@ Android app blocker: Java enforcement, Python/Kivy screens. Specification in SPE
 
 ## State
 Checked in a Linux sandbox (17 Dec 2026), not on a phone:
-- Engine tests pass (52 checks), `tests/compare_test.py` (6), `tests/contrast_test.py` (38 text/background pairs
+- Engine tests pass (68 checks), `tests/compare_test.py` (6), `tests/contrast_test.py` (38 text/background pairs
   at 4.5:1 or better in both themes), `tests/hook_test.py` (8).
 - All Java compiles with `javac --release 17` against an API 36 `android.jar` (a community build of the AOSP
   stubs, not Google's SDK; the Gradle build is the authoritative check).
 - Kivy screens render headless with sample data (`python3 gallery.py`, `EXTRA=1` for more states), also at
   1.3x font scale (`KIVY_METRICS_FONTSCALE=1.3`).
+
+Round 2 changes (wheels, focus lock, countdowns, quotes, async app list) and round 3 (Stoic quotes with a Settings toggle, block-screen spacing) are described in CHANGES.md.
 
 Not checked: no APK built, nothing run on a device or emulator. The block screen, its failure path, the
 Bridge and every Android API call are unexecuted. `hook.py` raises Gradle's Java level to 17 because the code

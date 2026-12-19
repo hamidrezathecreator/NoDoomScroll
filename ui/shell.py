@@ -1,9 +1,11 @@
 """Navigation and saved UI preferences. Subclasses provide call()."""
 import json
+import time
 from pathlib import Path
 
 from kivy.animation import Animation
 from kivy.app import App
+from kivy.clock import Clock
 from kivy.core.window import Window
 from kivy.uix.boxlayout import BoxLayout
 
@@ -15,8 +17,12 @@ EMPTY = dict(
     apps=[], browsers=[], windows=[], selected=[], pendingList=[], stats=[],
     baseline="", next="", closes="", trial="", today="1970-01-01", activated="", error="",
     remaining=0, budget=0, reset=0, level=0, nowMinute=0, baselineDay=0,
+    nowEpoch=0, closesEpoch=0, nextEpoch=0, restrictEnd=0, sessionEnd=0, trialEpoch=0,
     protected=False, connected=False, enabled=False, faulted=False, advanced=False, on=False,
-    notifications=True, unreachable=False)
+    notifications=True, stoic=True, unreachable=False)
+
+# Deadlines the Home screen counts down to. When one passes, the service is asked what happens next.
+DEADLINES = ("closesEpoch", "nextEpoch", "restrictEnd", "sessionEnd", "trialEpoch")
 
 
 class Shell(App):
@@ -28,11 +34,18 @@ class Shell(App):
             saved = {}
         self.theme, self.step = saved.get("theme", "dark"), saved.get("step", 0)
         self.tab, self.week, self.scroll, self.where, self.query = "Home", False, None, None, ""
-        self.shown = 60  # rows of the app list on screen; survives redraws so a toggle does not collapse it
+        self.shown = 30  # rows of the app list on screen; survives redraws so a toggle does not collapse it
+        self.pinned = self.footer = self.refresh = self.on_apps = None
+        self.live, self.apps_ready, self.ticks = [], False, 0
         self.box = BoxLayout()
-        self.state = self.call("apps")
+        Window.softinput_mode = "resize"  # the keyboard shrinks the screen, so a pinned search box stays visible
+        self.stamp = time.monotonic()
+        self.state = self.call("state")  # quick. The slow app list loads after the first screen is up.
+        self.stamp = time.monotonic()
         self.draw()
+        self.load_apps()
         Window.bind(on_keyboard=self.on_key)
+        Clock.schedule_interval(self.tick, 1)
         return self.box
 
     def on_key(self, window, key, *_):
@@ -52,6 +65,7 @@ class Shell(App):
         Window.clearcolor = self.t["bg"]
         where = (self.step, self.tab)
         keep = self.scroll.scroll_y if self.scroll and where == self.where else 1
+        self.live, self.refresh, self.on_apps = [], None, None
         root, self.scroll, self.page = screens.render(self)
         moved = self.where is not None and where != self.where
         self.scroll.scroll_y, self.where = keep, where
@@ -60,6 +74,36 @@ class Shell(App):
         if moved and self.motion():
             self.page.opacity = 0
             Animation(opacity=1, duration=.18, t="out_quad").start(self.page)
+
+    # live countdowns -------------------------------------------------------
+
+    def now_epoch(self):
+        """The service's trusted time, carried forward by this phone's stopwatch since it was read."""
+        return self.state["nowEpoch"] + int(time.monotonic() - self.stamp)
+
+    def watch(self, label, fn):
+        """Keep `label` showing fn(), refreshed every second without redrawing the screen."""
+        label.text = fn()
+        self.live.append((label, fn))
+
+    def tick(self, _dt):
+        if self.step < 8 or self.state.get("unreachable") or not self.state["nowEpoch"]:
+            return
+        self.ticks += 1
+        now = self.now_epoch()
+        passed = any(0 < self.state[k] <= now for k in DEADLINES)
+        if passed or self.ticks % 30 == 0:  # something just changed, or a periodic check against the service
+            before = tuple(self.state[k] for k in DEADLINES + ("protected", "remaining"))
+            self.send("state")
+            if passed or before != tuple(self.state[k] for k in DEADLINES + ("protected", "remaining")):
+                self.draw()
+            return
+        for label, fn in self.live:
+            text = fn()
+            if label.text != text:
+                label.text = text
+
+    # services supplied by the platform layer -------------------------------
 
     def motion(self):
         return True
@@ -73,11 +117,31 @@ class Shell(App):
     def ask_notifications(self):
         pass
 
+    def load_apps(self):
+        """Fetch installed apps. The platform layer does this off the UI thread."""
+        self.apps_loaded(self.call("apps"))
+
+    def apps_loaded(self, state):
+        self.apps_ready = True
+        for key in ("apps", "browsers", "stats"):
+            self.state[key] = state[key]
+        if self.on_apps:
+            self.on_apps()
+
     def send(self, method, arg=None, **extras):
         self.state = self.call(method, arg, **extras)
+        self.stamp = time.monotonic()
 
-    def change(self, kind, **extras):
+    def change(self, kind, redraw=True, **extras):
+        before = self.state["pendingList"]
         self.send("change", kind, **extras)
+        if redraw or self.state.get("error") or self.state["pendingList"] != before:
+            self.draw()
+        elif self.refresh:
+            self.refresh()
+
+    def restrict(self, minutes):
+        self.send("restrict", value=minutes)
         self.draw()
 
     def save(self):
@@ -90,6 +154,10 @@ class Shell(App):
 
     def finish(self):
         self.go_step(8)
+
+    def set_stoic(self, on):
+        """Block-screen quotes: Stoic quotes when on, a plain \u201cWhy are you here?\u201d when off. Not a protection setting, so no delay."""
+        self.send("stoic", value=int(on))
 
     def set_theme(self, i):
         self.theme = ("dark", "light")[i]

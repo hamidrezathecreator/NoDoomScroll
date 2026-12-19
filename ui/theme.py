@@ -9,7 +9,7 @@ _LIGHT = "F6F6F4 FFFFFF ECECE8 15171C 565B66 B83216 FFFFFF 13784A 8A5300 B4232F"
 THEMES = {name: {k: get_color_from_hex(v) for k, v in zip(_NAMES, values.split())}
           for name, values in (("dark", _DARK), ("light", _LIGHT))}
 
-SIZE = {"display": "40sp", "title": "24sp", "section": "18sp", "body": "16sp", "caption": "13sp"}
+SIZE = {"display": "40sp", "timer": "30sp", "title": "24sp", "section": "18sp", "body": "16sp", "caption": "13sp"}
 CARD_RADIUS, BUTTON_RADIUS = 20, 14
 _FONTS = Path(__file__).parent / "fonts"
 REGULAR = str(_FONTS / "Inter-Regular.otf")

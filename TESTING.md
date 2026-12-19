@@ -26,3 +26,14 @@ Devices: Android 10, 13, 15, 16, 17, Samsung, Xiaomi: none recorded.
 Disabling the service, force stop (also removes the hourly warning), clearing data, uninstalling,
 safe mode, another device, websites. A clock moved forward around an offline reboot. Manufacturer
 background limits. Audio in picture-in-picture keeps playing. Vendor menu advice is unverified.
+
+
+## Round 2 checks on a phone
+1. Setup step 2: search box visible at the top, typing filters, keyboard does not cover it, Continue stays visible.
+2. Cold start to first screen feels quick; the app list fills in a moment later.
+3. Schedule, Edit: both time wheels scroll smoothly, flick settles on a row, saved times are what the wheels show.
+4. Home, Restrict me now, 15 min: a protected app is blocked at once, even inside a window. Leave works. Reboot:
+   still locked. The countdown on Home and on the block screen agree to the second.
+5. Block screen shows a Stoic quote with author and source, a different one on most blocks. Settings > Stoic quotes
+   off: the next block shows "Why are you here?" instead. At 1.3x font size the quote scrolls, buttons stay reachable.
+6. Countdowns on Home tick each second; when one reaches zero the screen updates by itself.

@@ -89,6 +89,11 @@ Use SQLite through Android's own database classes, with transactions. Set `allow
 - The 24 hours are measured with trusted time (section 7).
 - A change that both tightens and loosens is split or treated as loosening.
 
+**Focus lock (Restrict me now).** The user can block all protected apps at once for 5 minutes to 12 hours. It
+tightens, so it applies immediately, works inside windows and while protection is off, cannot be cancelled or
+shortened (only extended), and ends at its trusted-time deadline, including across reboot. Emergency access
+still applies.
+
 ## 6. Emergency budget
 
 - One daily allowance in minutes, shared by all protected apps. Unused time never carries over.

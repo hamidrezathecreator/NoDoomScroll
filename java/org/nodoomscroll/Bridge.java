@@ -18,23 +18,33 @@ public class Bridge extends ContentProvider {
         if (in == null) in = new Bundle();
         synchronized (core) {
             var engine = core.engine;
+            var now = core.now(); // read once; each read costs a settings lookup
             String error = "";
             if (method.equals("change") && !engine.faulted) {
                 try { // a refused change must come back as a message, not as a crash in the UI process
                     var kind = Settings.Kind.valueOf(arg);
                     Window w = kind == Settings.Kind.WINDOW ? new Window(in.getInt("start"),
                             in.getInt("end"), in.getInt("days"), in.getInt("enabled", 1) == 1) : null;
-                    engine.request(new Settings.Change(kind, in.getString("app"), in.getInt("value"), w), core.now());
+                    engine.request(new Settings.Change(kind, in.getString("app"), in.getInt("value"), w), now);
                     core.save();
                 } catch (IllegalArgumentException x) {
                     error = String.valueOf(x.getMessage());
                 }
+            } else if (method.equals("restrict")) { // focus lock: tightening, so it applies at once and cannot be undone
+                try {
+                    engine.restrictFor(in.getInt("value"), now);
+                    core.save();
+                } catch (IllegalArgumentException x) {
+                    error = String.valueOf(x.getMessage());
+                }
+            } else if (method.equals("stoic")) { // cosmetic preference: no delay, nothing to tighten or loosen
+                prefs().edit().putBoolean("stoic", in.getInt("value", 1) == 1).apply();
             } else if (method.equals("cancel")) {
                 engine.cancel(arg);
                 core.save();
             } else if (method.equals("baseline") && prefs().getString("baseline", "").isEmpty()) { // arg: start or skip
                 prefs().edit().putString("baseline", arg.equals("start")
-                        ? core.now().toString() : "skipped").apply();
+                        ? now.toString() : "skipped").apply();
             } else if (method.equals("apps")) { // the slow part, so only this call does it
                 var pm = getContext().getPackageManager();
                 var list = new ArrayList<String>();
@@ -67,39 +77,46 @@ public class Bridge extends ContentProvider {
             out.putString("baseline", began);
             if (began.startsWith("2"))
                 out.putInt("baselineDay", 1 + (int) java.time.Duration.between(
-                        java.time.Instant.parse(began), core.now()).toDays());
+                        java.time.Instant.parse(began), now).toDays());
             out.putBoolean("advanced", Health.advancedProtection(getContext()));
             out.putBoolean("protected", core.connected && engine.settings.on() && !engine.faulted);
             out.putBoolean("connected", core.connected);
             out.putBoolean("faulted", engine.faulted);
             out.putStringArrayList("selected", new ArrayList<>(engine.settings.apps()));
-            out.putInt("remaining", engine.remaining(core.now(), ZoneId.systemDefault()));
+            out.putInt("remaining", engine.remaining(now, ZoneId.systemDefault()));
             out.putInt("pending", engine.pending.size());
             var zone = ZoneId.systemDefault();
             var clock = java.time.format.DateTimeFormatter.ofPattern("EEE HH:mm");
             var waiting = new ArrayList<String>();
             for (String key : engine.pending.keySet())
-                waiting.add(key + "\t" + clock.format(engine.pendingAt(key).atZone(zone)));
+                waiting.add(key + "\t" + clock.format(engine.pendingAt(key).atZone(zone)) + "\t"
+                        + engine.pendingAt(key).getEpochSecond());
             out.putStringArrayList("pendingList", waiting);
-            var here = core.now().atZone(zone);
+            var here = now.atZone(zone);
             out.putInt("budget", engine.settings.budget());
             out.putInt("reset", engine.settings.reset());
             out.putInt("level", engine.settings.level());
             out.putBoolean("on", engine.settings.on());
+            out.putBoolean("stoic", prefs().getBoolean("stoic", true));
             out.putInt("nowMinute", here.getHour() * 60 + here.getMinute());
             out.putString("today", here.toLocalDate().toString());
             out.putBoolean("enabled", Health.enabled(getContext()));
-            var closes = engine.closesAt(core.now(), zone);
+            var closes = engine.closesAt(now, zone);
             out.putString("closes", closes == null ? "" : clock.format(closes));
-            var next = engine.nextOpen(core.now(), zone);
-            String opens = "";
-            if (next != null) {
-                long m = java.time.Duration.between(here.toLocalDateTime(), next).toMinutes();
-                opens = clock.format(next) + " (in " + (m >= 60 ? m / 60 + " h " : "") + m % 60 + " min)";
-            }
+            // Deadlines as epoch seconds on trusted time, so the UI can count down without asking again.
+            out.putLong("nowEpoch", now.getEpochSecond());
+            out.putLong("closesEpoch", closes == null ? 0 : closes.atZone(zone).toEpochSecond());
+            var lock = engine.restrictedUntil(now);
+            out.putLong("restrictEnd", lock == null ? 0 : lock.getEpochSecond());
+            var session = engine.sessionEndsAt(now, core.boot());
+            out.putLong("sessionEnd", session == null ? 0 : session.getEpochSecond());
+            var next = engine.nextOpen(now, zone);
+            String opens = next == null ? "" : clock.format(next); // the UI counts down to it
             out.putString("next", opens);
+            out.putLong("nextEpoch", next == null ? 0 : next.atZone(zone).toEpochSecond());
             var trial = engine.trialEnds();
-            out.putString("trial", trial != null && core.now().isBefore(trial) ? clock.format(trial.atZone(zone)) : "");
+            out.putLong("trialEpoch", trial != null && now.isBefore(trial) ? trial.getEpochSecond() : 0);
+            out.putString("trial", trial != null && now.isBefore(trial) ? clock.format(trial.atZone(zone)) : "");
             out.putString("activated", trial == null ? ""
                     : trial.minus(java.time.Duration.ofHours(72)).atZone(zone).toLocalDate().toString());
             out.putBoolean("notifications", ((android.app.NotificationManager) getContext()

@@ -153,6 +153,42 @@ public class EngineTest {
         is("4 closes: touching windows are one", LocalDateTime.parse("2026-12-14T15:00"), e.closesAt(openAt, Z));
         is("4 next open skips the current window", LocalDateTime.parse("2026-12-21T10:00"), e.nextOpen(at("2026-12-14T15:30"), Z));
 
+        // focus lock ("restrict me now")
+        e = engine();
+        e.request(win(1, 0, 1439, 127), mon.minus(Duration.ofDays(9)));
+        e.tick(mon);
+        is("F open before lock", ALLOWED_SCHEDULED, e.decide("app", mon, Z, 1));
+        e.restrictFor(30, mon);
+        is("F lock blocks inside a window", BLOCKED_OUTSIDE_WINDOW, e.decide("app", mon.plusSeconds(60), Z, 1));
+        is("F lock ends", ALLOWED_SCHEDULED, e.decide("app", mon.plusSeconds(1801), Z, 1));
+        is("F closes is null while locked", null == e.closesAt(mon.plusSeconds(60), Z), true);
+        is("F next open is the lock end", LocalDateTime.ofInstant(mon.plusSeconds(1800), Z), e.nextOpen(mon.plusSeconds(60), Z));
+        e.restrictFor(10, mon.plusSeconds(60));
+        is("F a shorter lock never shortens", mon.plusSeconds(1800), e.restrictedUntil(mon.plusSeconds(61)));
+        e.restrictFor(60, mon.plusSeconds(60));
+        is("F a longer lock extends", mon.plusSeconds(3660), e.restrictedUntil(mon.plusSeconds(61)));
+        var f = engine();
+        f.request(c(Kind.ENABLE, 0), mon.minus(Duration.ofDays(9)));
+        is("F lock works while protection is off", true, f.decide("app", mon, Z, 1) == ALLOWED_NOT_PROTECTED);
+        f.restrictFor(5, mon);
+        is("F lock blocks even when protection is off", BLOCKED_OUTSIDE_WINDOW, f.decide("app", mon, Z, 1));
+        is("F exempt apps are never locked", ALLOWED_NOT_PROTECTED, f.decide("dialer", mon, Z, 1));
+        var g = new Engine(Set.of("dialer"));
+        threw = false;
+        try { g.restrictFor(5, mon); } catch (IllegalArgumentException x) { threw = true; }
+        is("F lock needs a protected app", true, threw);
+        threw = false;
+        try { f.restrictFor(0, mon); } catch (IllegalArgumentException x) { threw = true; }
+        is("F lock needs a duration", true, threw);
+        var h = new Engine(Set.of("dialer"));
+        Codec.load(Codec.save(f, new TrustedClock()), h, new TrustedClock());
+        is("F lock survives restart", f.restrictedUntil(mon), h.restrictedUntil(mon));
+        f.beginWait("app", 0, mon, Z);
+        f.startSession("s", "app", 2, 10_000, mon, Z, 1);
+        is("F emergency still opens a locked app", ALLOWED_EMERGENCY, f.decide("app", mon, Z, 1));
+        is("F session end is reported", mon.plusSeconds(120), f.sessionEndsAt(mon, 1));
+        is("F reboot hides session end", null == f.sessionEndsAt(mon, 2), true);
+
         System.out.println(run + " checks, " + failed + " failed");
         System.exit(failed == 0 ? 0 : 1);
     }
