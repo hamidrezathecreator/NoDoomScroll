@@ -17,9 +17,7 @@ from .compare import history, weeks
 from .wheel import ROW, SHOWN, TimeWheels
 
 DAYS = "Mon Tue Wed Thu Fri Sat Sun".split()
-SOCIAL = {"com.instagram.android", "com.facebook.katana", "com.snapchat.android",
-          "com.twitter.android", "com.reddit.frontpage"}
-VIDEO = {"com.google.android.youtube", "com.zhiliaoapp.musically", "com.ss.android.ugc.trill"}
+START, END = "success", "accent"  # theme colours that tell the two window times apart
 WAITS = ("10 s", "2 min", "5 min")
 LIMITS = ("You can get around blocking by disabling the service, force stopping or uninstalling the app, "
           "clearing its data, using safe mode, another device or a website. Some phones stop background "
@@ -29,6 +27,10 @@ DISCLOSURE = ("NoDoomScroll uses an Accessibility service to see which apps are 
               "the app’s package name. It keeps usage counts for protected apps and common substitutes (video, social, browsers) on this phone and sends nothing anywhere.")
 RESTRICTED = ("Switch greyed out? Open App info for NoDoomScroll, tap the menu, choose "
               "Allow restricted settings, then try again.")
+
+
+def hexcolor(rgba):
+    return "".join(f"{round(x * 255):02x}" for x in rgba[:3])
 
 
 def hhmm(m):
@@ -253,10 +255,6 @@ def app_list(app, page):
         browsers.update(app.state["browsers"])
         fill()
 
-    if chosen & (SOCIAL | VIDEO):
-        for p in sorted((VIDEO | browsers) & known.keys() - chosen):
-            page.add_widget(c.button(t, f"Also protect {known[p][0]}", "secondary",
-                                     lambda p=p: app.change("PROTECT", app=p)))
     page.add_widget(c.text(t, "Blocking an app does not block its website. Protect your browsers too.",
                            "caption", "muted"))
     fill()
@@ -283,9 +281,9 @@ def scrolling(panel):
     return lower
 
 
-def wheel_column(t, title, wheels):
+def wheel_column(t, title, wheels, tone="muted"):
     column = BoxLayout(orientation="vertical", spacing=dp(2))
-    column.add_widget(c.text(t, title, "caption", "muted", align="center"))
+    column.add_widget(c.text(t, title, "caption", tone, True, align="center"))
     column.add_widget(wheels)
     return column
 
@@ -295,9 +293,9 @@ def editor(app, ident, start=1080, end=1140, mask=31, on=1):
     view, panel = sheet(app, 680)
     panel.add_widget(c.text(t, "Access window", "section", bold=True))
     columns = BoxLayout(spacing=dp(16), size_hint_y=None, height=ROW * SHOWN + dp(26))
-    for key, title in (("start", "Starts"), ("end", "Ends")):
+    for key, title, tone in (("start", "▶ STARTS", START), ("end", "■ ENDS", END)):
         columns.add_widget(wheel_column(t, title, TimeWheels(
-            t, v[key], on_change=lambda m, k=key: (v.__setitem__(k, m), tail())))
+            t, v[key], on_change=lambda m, k=key: (v.__setitem__(k, m), tail()), tone=tone), tone)
         )
     panel.add_widget(columns)
     lower = scrolling(panel)
@@ -329,8 +327,10 @@ def editor(app, ident, start=1080, end=1140, mask=31, on=1):
             tail_box.add_widget(c.text(t, "Pick at least one day.", color="error"))
         else:
             crossing = " (next day)" if v["end"] < v["start"] else ""
-            tail_box.add_widget(c.text(t, f"{hhmm(v['start'])} to {hhmm(v['end'])}{crossing}", "caption", "muted",
-                                       align="center"))
+            summary = c.text(t, f"[color={hexcolor(t[START])}]Starts {hhmm(v['start'])}[/color]  →  "
+                                f"[color={hexcolor(t[END])}]Ends {hhmm(v['end'])}[/color]{crossing}",
+                             "caption", "muted", True, align="center", markup=True)
+            tail_box.add_widget(summary)
             tail_box.add_widget(c.button(t, "Save window", on_press=lambda: (
                 view.dismiss(), app.change("WINDOW", value=ident, **v))))
         tail_box.add_widget(c.button(t, "Close", "text", view.dismiss))

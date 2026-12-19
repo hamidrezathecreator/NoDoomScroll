@@ -5,10 +5,13 @@ package.domain = org
 source.dir = .
 source.include_exts = py,otf,txt,json
 source.exclude_patterns = gallery*
-source.exclude_dirs = shots,tools,java,res,bin,tests
-version = 0.0.1
+source.exclude_dirs = shots,tools,java,res,bin,tests,icons
+version = 0.0.2
 requirements = python3,kivy==2.3.1,pyjnius
 orientation = portrait
+icon.filename = %(source.dir)s/icons/icon.png
+icon.adaptive_foreground.filename = %(source.dir)s/icons/icon_fg.png
+icon.adaptive_background.filename = %(source.dir)s/icons/icon_bg.png
 
 android.api = 36
 android.minapi = 29

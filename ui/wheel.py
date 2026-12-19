@@ -2,7 +2,7 @@
 import time
 
 from kivy.animation import Animation
-from kivy.graphics import Color, RoundedRectangle
+from kivy.graphics import Color, Line, RoundedRectangle
 from kivy.metrics import dp, sp
 from kivy.properties import NumericProperty
 from kivy.uix.boxlayout import BoxLayout
@@ -21,15 +21,19 @@ class Wheel(Widget):
     Only label text changes while it moves, never font size, so no text is re-rendered per frame."""
     place = NumericProperty(0.0)  # fractional index under the middle band
 
-    def __init__(self, t, values, index=0, loop=True, on_change=None, **kw):
+    def __init__(self, t, values, index=0, loop=True, on_change=None, tone=None, **kw):
         super().__init__(size_hint=(1, None), height=ROW * SHOWN, **kw)
         self.t, self.values, self.loop, self.on_change = t, list(values), loop, on_change
+        self.tone = t[tone] if tone else None  # theme colour that marks this wheel (e.g. start vs end)
         self.place = float(index)
         self.shown = index
         self._anim, self._down = None, None
         with self.canvas.before:
             Color(*t["surface"])  # the sheets are "raised", so the band must differ from that
             self.band = RoundedRectangle(radius=[dp(12)])
+            if self.tone:
+                Color(*self.tone)
+                self.outline = Line(width=dp(2))
         self.labels = []
         for _ in range(SHOWN + 2):
             label = Label(font_size=sp(24), font_name=T.BOLD, halign="center", valign="middle",
@@ -57,6 +61,8 @@ class Wheel(Widget):
     def layout(self, *_):
         self.band.pos = (self.x, self.center_y - ROW / 2)
         self.band.size = (self.width, ROW)
+        if self.tone:
+            self.outline.rounded_rectangle = (self.x, self.center_y - ROW / 2, self.width, ROW, dp(12))
         base = round(self.place)
         for slot, label in enumerate(self.labels):
             i = base + slot - SHOWN // 2 - 1
@@ -72,7 +78,7 @@ class Wheel(Widget):
             if label.text != text:
                 label.text = text
             near = min(1.0, abs(d))
-            base_color = self.t["text"] if near < .5 else self.t["muted"]
+            base_color = (self.tone or self.t["text"]) if near < .5 else self.t["muted"]
             label.color = (*base_color[:3], (fade ** .8) if ok else 0)
 
     def settle(self, target, duration=.35):
@@ -147,12 +153,12 @@ def two_digits(n):
 
 class TimeWheels(BoxLayout):
     """Hours : minutes as two wheels. `minutes` is minutes since midnight (a time) or a length."""
-    def __init__(self, t, minutes, hours=24, step=1, on_change=None, **kw):
+    def __init__(self, t, minutes, hours=24, step=1, on_change=None, tone=None, **kw):
         super().__init__(spacing=dp(2), size_hint_y=None, height=ROW * SHOWN, **kw)
         self.step, self.on_change = step, on_change
         loop = hours >= 24
-        self.hour = Wheel(t, two_digits(hours), minutes // 60, loop, lambda _: self.changed())
-        self.minute = Wheel(t, two_digits(60)[::step], minutes % 60 // step, True, lambda _: self.changed())
+        self.hour = Wheel(t, two_digits(hours), minutes // 60, loop, lambda _: self.changed(), tone)
+        self.minute = Wheel(t, two_digits(60)[::step], minutes % 60 // step, True, lambda _: self.changed(), tone)
         colon = c.text(t, ":", "title", bold=True, align="center", size_hint_x=None, width=dp(12),
                        pos_hint={"center_y": .5})
         for w in (self.hour, colon, self.minute):

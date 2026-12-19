@@ -1,3 +1,8 @@
+## v4 (version 0.0.2)
+- Apps screen: removed all "Also protect ..." suggestion buttons. Users choose apps from the main list.
+- Access window editor: Starts is green and Ends is orange (labels, wheel outline, selected digits, summary line).
+- App icon: new launcher icon (legacy and adaptive) in `icons/`, set in `buildozer.spec`.
+
 # Changes, round 3: Stoic quotes
 
 - **Block screen shows a Stoic quote** from `ui/quotes.json` (25 quotes: Seneca, Marcus Aurelius, Epictetus),

@@ -57,7 +57,7 @@ Use SQLite through Android's own database classes, with transactions. Set `allow
 - **Never blockable:** NoDoomScroll, the default dialer, Settings, the launcher, System UI and the active keyboard.
 - One policy applies to all protected apps in version 1.
 - **Browsers:** during setup, explain that blocking an app does not block its website. List installed browsers and let the user protect them.
-- **Substitutes:** when the user protects a social app such as Instagram, suggest also protecting installed substitutes: YouTube, TikTok and browsers. The user chooses each one; nothing is selected automatically.
+- **No suggestions:** the app list shows no "Also protect" shortcuts. The user picks every app from the main list; nothing is suggested or selected automatically.
 
 ## 4. Schedules
 
