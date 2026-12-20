@@ -7,6 +7,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import org.nodoomscroll.core.DiagnosticLog.Event;
 
 public final class ReliabilityTest {
@@ -73,6 +74,41 @@ public final class ReliabilityTest {
         check("failed load is atomic", Arrays.equals(before, Codec.save(target, clock)));
     }
 
+    /** Builds a valid historical (v1/v2/v3) state blob with the exact legacy layout. */
+    private static byte[] legacy(int version, boolean on, int budget, int reset,
+                                 Map<String, Integer> limits, Map<String, Long> appMillis) throws Exception {
+        var bytes = new java.io.ByteArrayOutputStream();
+        var o = new java.io.DataOutputStream(bytes);
+        o.writeInt(version);
+        o.writeBoolean(on);
+        o.writeInt(0); // apps
+        o.writeInt(0); // windows
+        o.writeInt(budget); o.writeInt(reset); o.writeInt(0); // level
+        o.writeInt(0); // pending
+        text(o, null); // firstActivation
+        text(o, null); // zoneUntil
+        text(o, null); // oldZone
+        text(o, null); // budgetDay
+        text(o, null); // sessionApp
+        text(o, null); // lastRequest
+        text(o, null); // sessionEnd
+        o.writeInt(0); o.writeInt(0); o.writeInt(0); // spent, sessions, sessionBoot
+        o.writeLong(0); o.writeLong(0); o.writeInt(0); // wall, elapsed, boot
+        if (version >= 2) text(o, null); // restrictUntil
+        if (version >= 3) {
+            o.writeInt(limits.size());
+            for (var e : limits.entrySet()) { o.writeUTF(e.getKey()); o.writeInt(e.getValue()); }
+            o.writeInt(appMillis.size());
+            for (var e : appMillis.entrySet()) { o.writeUTF(e.getKey()); o.writeLong(e.getValue()); }
+        }
+        return bytes.toByteArray();
+    }
+
+    private static void text(java.io.DataOutputStream o, String s) throws java.io.IOException {
+        o.writeBoolean(s != null);
+        if (s != null) o.writeUTF(s);
+    }
+
     private static void persistence() throws Exception {
         Engine engine = new Engine(Collections.singleton("dialer"));
         Instant now = Instant.parse("2026-12-20T10:00:00Z");
@@ -104,14 +140,16 @@ public final class ReliabilityTest {
         Codec.load(saved, restored, new TrustedClock());
         check("reload cancels in-memory waits", restored.waitApp == null);
         byte[] initial = Codec.save(new Engine(Collections.emptySet()), new TrustedClock());
-        byte[] versionTwo = Arrays.copyOf(initial, initial.length - 8);
-        ByteBuffer.wrap(versionTwo).putInt(0, 2);
+        byte[] versionTwo = legacy(2, false, 0, 0, Collections.emptyMap(), Collections.emptyMap());
         Codec.load(versionTwo, restored, new TrustedClock());
         check("version two remains readable", restored.settings.limits().isEmpty() && restored.appMillis.isEmpty());
-        byte[] legacy = Arrays.copyOf(versionTwo, versionTwo.length - 1);
-        ByteBuffer.wrap(legacy).putInt(0, 1);
+        byte[] legacy = legacy(1, false, 0, 0, Collections.emptyMap(), Collections.emptyMap());
         Codec.load(legacy, restored, new TrustedClock());
         check("version one remains readable", !restored.settings.on() && restored.restrictUntil == null);
+        byte[] versionThree = legacy(3, true, 10, 5, Collections.singletonMap("app", 5), Collections.singletonMap("app", 1000L));
+        Codec.load(versionThree, restored, new TrustedClock());
+        check("version three limits and usage load", restored.settings.limits().get("app") == 5
+                && restored.appMillis.get("app") == 1000L);
         byte[] invalidBudget = initial.clone();
         ByteBuffer.wrap(invalidBudget).putInt(13, 1441);
         rejected(invalidBudget, restored, new TrustedClock());

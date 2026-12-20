@@ -4,15 +4,16 @@ Android app blocker: Java enforcement, Python/Kivy screens. Specification in SPE
 
 ## State
 Checked on Windows (20 Dec 2026), not on a phone:
-- 68 engine checks, 360 reliability checks, and 58 feature checks pass, covering limits, groups, reminders,
-  heartbeat/session transitions, diagnostics,
-  atomic state loading, every truncated prefix of a saved state, and legacy state compatibility.
-- Background request/recovery and health-label tests pass, along with comparison, contrast, and build-hook checks.
+- 68 engine checks, 393 reliability checks, 58 feature checks and 69 advanced checks pass, covering limits,
+  groups, reminders, per-app schedules, budget pools, cooldown, scheduled focus locks, heartbeat/session
+  transitions, diagnostics, atomic state loading, every truncated prefix of a saved state, and legacy state
+  compatibility (versions 1 to 3).
+- Background request/recovery and health-label tests pass, along with comparison (22 checks), contrast, and build-hook checks.
 - All Java compiles with `javac --release 17` against Google's locally installed Android API 35 SDK.
 - Real Kivy UI smoke tests render setup, app tabs, and feature sheets in all five themes, at normal and 1.3x font scale.
 - Widget resources and the patched manifest compile and link with Android's AAPT2.
 
-Round 2 changes (wheels, focus lock, countdowns, quotes, async app list) and round 3 (Stoic quotes with a Settings toggle, block-screen spacing) are described in CHANGES.md.
+Round 2 changes (wheels, focus lock, countdowns, quotes, async app list), round 3 (Stoic quotes with a Settings toggle, block-screen spacing) and round 4 (widget rebuild, per-app schedules, budget pools, cooldown, scheduled focus locks, stats nudges and streaks, emergency notification) are described in CHANGES.md.
 
 Not checked locally: no APK built, nothing run on a device or emulator. Android service/overlay behavior
 and compatibility lint on the generated Gradle project still need the Android build and phone checks.
@@ -24,21 +25,43 @@ See TESTING.md and CHANGES.md.
   Visible use counts during scheduled and emergency access, including visible split-screen/PiP apps.
   Limits share the emergency budget's reset time. Zero blocks all access; missing limits are unlimited.
   After the trial, increasing/removing a cap waits 24 hours; lowering it applies immediately.
+- **Per-app schedules:** Schedule > Add window (or an app's sheet > Add an access window for this app) >
+  Applies to > Choose apps (or use a group). An app with its own windows ignores the shared windows, so
+  "Instagram: weekends only, YouTube: evenings only" works. Loosening changes wait 24 hours after the trial.
 - **App groups:** Apps > Manage app groups. Create, rename, edit, or delete Social/Video/Games groups,
   and protect/unprotect members together. Each member keeps its own cap; groups do not share a budget.
   Unprotecting follows the existing delay. Removing a group does not unprotect its members.
+- **Budget pools:** Settings > Budget pools. Give a set of apps its own daily emergency budget (for
+  example Social 5 min while the global budget stays 10 min). Pools are disjoint; apps not in a pool use
+  the global budget. Wait levels rise per pool; the daily reset refills every pool. Raising any protected
+  app's effective allowance waits 24 hours; lowering it applies immediately.
+- **Cooldown after emergency access:** Settings > Cooldown after an emergency session (0–60 min, default 5).
+  When an emergency session ends, emergency access is unavailable until the cooldown passes. It is
+  derived from the persisted session end, so a reboot does not escape it. A shorter cooldown waits 24
+  hours after the trial; a longer one applies immediately.
+- **Scheduled focus lock:** Schedule > Focus lock schedule. Block every protected app on repeating
+  hours (for example every night 22:00–07:00), even inside access windows and while protection is off.
+  Emergency access still works. Adding or extending a lock applies at once; removing or shortening one
+  waits 24 hours after the trial.
 - **Session-ending reminders:** Settings toggle. A brief on-screen reminder appears in the last minute
   before a window, emergency session, or app allowance ends. Reminders do not extend access.
-- **Status widget:** Long-press the home screen > Widgets > NoDoomScroll status. Shows the last protection
-  check, a running check-age timer, and emergency minutes at that check. Tap to open current status.
-  It refreshes during service checks; an old check is a snapshot, not a guarantee of current protection.
+- **Stats nudges and quiet streaks:** Stats shows a calm "This week" comparison with the baseline week
+  (or week 1), per-app lines, emergency-free and no-opening streaks, and the longest gap between opens
+  this week. All factual, on the phone only.
+- **Emergency notification:** while an app is blocked, a notification offers Emergency access. It runs
+  the same wait, then offers the same 1, 2 or 5 minute choices and the same budget deduction. If
+  notifications are denied, the block screen flow is unchanged.
+- **Status widget:** Long-press the home screen > Widgets > NoDoomScroll status. Shows whether a window
+  is open (and for which app), a live countdown to it closing or opening, a ring with emergency minutes
+  left, pool minutes when pools exist, and today's wins ("3 days emergency-free" or "walked away N×
+  today"). No check-age jargon. If protection is off it says so plainly.
 - **Themes:** Settings > Dark, Light, Forest, Ocean, or AMOLED. Saved across launches and applied to
   the app, native block screen, and widget. All five palettes pass the text contrast checks.
 
 Limits are sampled while enforcement is running and saved every five seconds during visible use,
 at the cap, and when the screen turns off or the service disconnects. An abrupt process kill can lose
-the last unsaved samples; time while the service is stopped is not counted. Existing version 1/2
-state is migrated on load. Older app versions cannot read the new version 3 state; do not downgrade
+the last unsaved samples; time while the service is stopped is not counted. Existing version 1/2/3
+state is migrated on load. Older app versions cannot read the new version 4 state; do not downgrade
 an installation with active settings.
 
 ## Build

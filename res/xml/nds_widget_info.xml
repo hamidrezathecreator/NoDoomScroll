@@ -2,5 +2,6 @@
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:minWidth="220dp" android:minHeight="130dp"
     android:initialLayout="@layout/nds_widget"
+    android:description="@string/nds_widget_description"
     android:resizeMode="horizontal|vertical" android:widgetCategory="home_screen"
     android:updatePeriodMillis="1800000" />

@@ -1,3 +1,78 @@
+# Changes, round 4 (20 Dec 2026)
+
+State format version 4 (v1–v3 still load; older builds cannot read v4). Android layer compiled against the
+API 35 framework jar; portable and Kivy UI tests run locally.
+
+## Status widget rebuilt
+- Removed the check-age `Chronometer`, "Last check", "at check" and "Tap to check" wording.
+- New layout: status pill (`● Protected` / `▲ Not protected`), window state (`Open now`, `Partly open`,
+  `Blocked`, `Focus lock`) with the app name when the window is app-specific, a live countdown
+  (`Chronometer` with `setChronometerCountDown`; static "in 2d 4h · Mon 10:00" fallback after reboot or
+  for deadlines over 24 h), an emergency-minutes ring drawn to a bitmap, a pool minutes line when pools
+  exist, and a rewarding footer ("✓ 3 days emergency-free", "✓ You walked away 5× today", "✓ Protected today").
+- Themed rounded backgrounds for all five themes (`res/drawable/nds_widget_bg_*.xml`). `Appearance` now
+  carries the same 10 tokens as `ui/theme.py` (success and error added; warning moved to index 8).
+- If protection is not healthy when the widget renders, it says "Not protected" and shows no live countdown.
+- Widget help text in Settings updated.
+
+## Per-app schedules
+- `Window` gained an app scope. An app with any scoped window follows only its own windows; other apps
+  use the shared windows. Engine week bitmaps are per scope; `nextOpen`, `closesAt`, `accessEndsAt` and
+  the block screen countdown are per app; app-less calls summarize across protected apps and report
+  `nextApp` / `closesApp`.
+- Loosening compares per-app allowed minutes: any minute gained for any app waits 24 hours after the trial.
+- Schedule editor: "Applies to" card (All protected apps / Choose apps with search, plus "Add group").
+  Window cards show their scope. App sheet has "Add an access window for this app". Week lanes show shared windows.
+
+## Budget pools
+- `Settings.pools`: up to 10 disjoint named pools, each with its own daily emergency budget. Apps not in
+  a pool use the global budget. Per-pool spent and sessions counters; wait levels rise per pool; the daily
+  reset clears every pool. `choices`, `beginWait`, `startSession`, `decide` and the block screen use the
+  app's pool.
+- Loosening compares each protected app's effective budget (pool or global).
+- Settings > Budget pools sheet and pool editor (name, budget stepper, app picker, "Add group" shortcuts).
+  Home shows pool remainings; the widget shows a compact pool line.
+
+## Cooldown between emergency sessions
+- `Settings.cooldown` (0–60 min, default 5). Derived from the persisted `sessionEnd`: active from session
+  end for the cooldown length, survives reboot, replaced by a newer session, 0 disables it.
+- `beginWait` and `startSession` refuse during cooldown; block screen shows "Emergency access in m:ss" and
+  rebuilds when it ends; Home shows a cooldown card; Settings has the stepper. Shorter waits 24 hours after
+  the trial; longer applies immediately.
+
+## Scheduled focus lock
+- `Settings.locks`: recurring lock windows (start, end, weekdays, enabled). `lockEnd` / `isLocked` combine
+  the manual lock with the scheduled one; touching locks merge; a full-week lock returns `Instant.MAX`
+  and shows "Locked". Lock blocks all protected apps inside windows and while protection is off; emergency
+  access still works; `nextOpen` starts at lock end.
+- Removing or shortening a lock waits 24 hours after the trial; adding or extending applies immediately.
+- Schedule tab: Focus lock schedule section (Add / Edit / Remove, reusing the window editor in lock mode).
+  Home labels it "Scheduled focus lock" and handles forever locks.
+
+## Stats nudges and quiet streaks
+- `ui/compare.py`: `by_app`, `daily`, `summary`, `nudge`, `app_nudges`, `quiet_streaks`, `emergency_free`.
+- Stats: "This week" card comparing the latest week with the baseline (or week 1), per-app lines, and a
+  "Quiet streaks" card: emergency-free days (current and longest), days without opening per protected app,
+  and longest gap between opens this week.
+- New `opens(ts, app)` SQLite table (Store version 2, onUpgrade creates it), recorded on each open from
+  `track()`, pruned to 90 days. `core/Gaps.longest` computes the gap; Bridge sends `gaps` with the stats payload.
+
+## Emergency notification
+- While a protected app is blocked (outside window, budget left, no cooldown) a low-importance ongoing
+  notification offers Emergency access. Tapping it starts the same wait; when the wait ends the
+  notification offers the same 1/2/5 minute choices (idempotent request id), starts the session with the
+  same deduction, saves, and cancels. Leave, screen-off, wait cancel or session start cancels it.
+- New `EmergencyReceiver` (`:enforcement`, registered in `hook.py`) and `EmergencyNotify` helper.
+  Nothing changes when notifications are denied.
+
+## Tests and docs
+- New `tests/AdvancedTest.java` (69 checks): scoped windows, pools, cooldown, scheduled locks, gaps, streaks.
+  `ReliabilityTest` legacy fixtures are explicit v1/v2/v3 byte streams; 393 checks (truncation loop covers v4).
+- `compare_test.py` 22 checks; `feature_resources_test.py` checks the new widget ids, the countdown
+  chronometer (and no check-age id), themed drawables, 10-token palettes and the emergency receiver.
+- `ui_smoke_test.py`: new sheets open in every theme; scope and lock editors send the right changes.
+- `tools/verify.py` runs AdvancedTest.
+
 ## v4 (version 0.0.2)
 - Apps screen: removed all "Also protect ..." suggestion buttons. Users choose apps from the main list.
 - Access window editor: Starts is green and Ends is orange (labels, wheel outline, selected digits, summary line).

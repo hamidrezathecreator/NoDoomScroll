@@ -6,6 +6,8 @@ import android.net.Uri;
 import android.os.Bundle;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import org.nodoomscroll.core.Settings;
 import org.nodoomscroll.core.Window;
 import org.nodoomscroll.core.DiagnosticLog.Event;
@@ -23,6 +25,21 @@ public class Bridge extends ContentProvider {
         }
     }
 
+    /** Comma-separated package names (empty = shared scope). Validates each one. */
+    private static Set<String> packages(String text) {
+        var out = new LinkedHashSet<String>();
+        if (text == null || text.trim().isEmpty()) return out;
+        for (String part : text.split(",")) {
+            String app = part.trim();
+            if (app.isEmpty()) continue;
+            if (!app.matches("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))
+                throw new IllegalArgumentException("Invalid app package");
+            if (!out.add(app)) continue;
+            if (out.size() > 200) throw new IllegalArgumentException("Choose at most 200 apps");
+        }
+        return out;
+    }
+
     private Bundle dispatch(String method, String arg, Bundle in) {
         if (method.equals("health")) return health();
         if (method.equals("diagnostics")) {
@@ -37,6 +54,7 @@ public class Bridge extends ContentProvider {
         synchronized (core) {
             var engine = core.engine;
             var now = core.now(); // read once; each read costs a settings lookup
+            var zone = ZoneId.systemDefault();
             String error = "";
             if ((method.equals("change") || method.equals("groupProtect")) && engine.faulted) {
                 error = "Stored settings are damaged. Protection changes could not be saved.";
@@ -66,9 +84,20 @@ public class Bridge extends ContentProvider {
             } else if (method.equals("change")) {
                 try { // a refused change must come back as a message, not as a crash in the UI process
                     var kind = Settings.Kind.valueOf(arg);
-                    Window w = kind == Settings.Kind.WINDOW ? new Window(in.getInt("start"),
-                            in.getInt("end"), in.getInt("days"), in.getInt("enabled", 1) == 1) : null;
-                    engine.request(new Settings.Change(kind, in.getString("app"), in.getInt("value"), w), now);
+                    if (kind == Settings.Kind.POOL) {
+                        String name = in.getString("app");
+                        Settings.Pool pool = new Settings.Pool(name, packages(in.getString("apps")), in.getInt("value"));
+                        engine.request(new Settings.Change(kind, name, in.getInt("value"), null, pool), now);
+                    } else {
+                        Window w = null;
+                        if (kind == Settings.Kind.WINDOW)
+                            w = new Window(in.getInt("start"), in.getInt("end"), in.getInt("days"),
+                                    in.getInt("enabled", 1) == 1, packages(in.getString("apps")));
+                        else if (kind == Settings.Kind.LOCK)
+                            w = new Window(in.getInt("start"), in.getInt("end"), in.getInt("days"),
+                                    in.getInt("enabled", 1) == 1);
+                        engine.request(new Settings.Change(kind, in.getString("app"), in.getInt("value"), w), now);
+                    }
                     core.save();
                 } catch (IllegalArgumentException x) {
                     error = String.valueOf(x.getMessage());
@@ -90,6 +119,7 @@ public class Bridge extends ContentProvider {
                         ? now.toString() : "skipped").apply();
             } else if (method.equals("apps") || method.equals("stats")) {
                 out.putStringArrayList("stats", core.store.rows());
+                out.putStringArrayList("gaps", gaps(core, engine, now, zone));
             }
             out.putString("error", error);
             out.putString("theme", prefs().getString("theme", "dark"));
@@ -98,15 +128,32 @@ public class Bridge extends ContentProvider {
             var limits = new ArrayList<String>();
             for (var entry : engine.settings.limits().entrySet()) {
                 limits.add(entry.getKey() + "\t" + entry.getValue() + "\t"
-                        + engine.limitRemaining(entry.getKey(), now, ZoneId.systemDefault()));
+                        + engine.limitRemaining(entry.getKey(), now, zone));
             }
             out.putStringArrayList("appLimits", limits);
             var windows = new ArrayList<String>();
             for (var e : engine.settings.windows().entrySet()) {
                 var w = e.getValue();
-                windows.add(e.getKey() + "," + w.start() + "," + w.end() + "," + w.days() + "," + (w.enabled() ? 1 : 0));
+                windows.add(e.getKey() + "\t" + w.start() + "\t" + w.end() + "\t" + w.days() + "\t"
+                        + (w.enabled() ? 1 : 0) + "\t" + String.join(",", w.apps()));
             }
             out.putStringArrayList("windows", windows);
+            var locks = new ArrayList<String>();
+            for (var e : engine.settings.locks().entrySet()) {
+                var w = e.getValue();
+                locks.add(e.getKey() + "\t" + w.start() + "\t" + w.end() + "\t" + w.days() + "\t"
+                        + (w.enabled() ? 1 : 0));
+            }
+            out.putStringArrayList("locks", locks);
+            var pools = new ArrayList<String>();
+            for (var pool : engine.settings.pools().values()) {
+                pools.add(pool.name() + "\t" + pool.budget() + "\t" + String.join(",", pool.apps()) + "\t"
+                        + engine.remainingPool(pool.name(), now, zone));
+            }
+            out.putStringArrayList("pools", pools);
+            out.putInt("cooldown", engine.settings.cooldown());
+            int cooldownLeft = engine.cooldownRemaining(now);
+            out.putLong("cooldownEnd", cooldownLeft > 0 ? now.plusSeconds(cooldownLeft).getEpochSecond() : 0);
             out.putStringArrayList("pendingKeys", new ArrayList<>(engine.pending.keySet()));
             String began = prefs().getString("baseline", "");
             out.putString("baseline", began);
@@ -115,14 +162,14 @@ public class Bridge extends ContentProvider {
                         java.time.Instant.parse(began), now).toDays());
             out.putBoolean("advanced", Health.advancedProtection(getContext()));
             out.putAll(health());
+            boolean locked = engine.isLocked(now, zone);
             out.putBoolean("protected", out.getBoolean("healthy")
-                    && (engine.settings.on() || engine.restrictedUntil(now) != null)
+                    && (engine.settings.on() || locked)
                     && !engine.faulted && !out.getBoolean("advanced"));
             out.putBoolean("faulted", engine.faulted);
             out.putStringArrayList("selected", new ArrayList<>(engine.settings.apps()));
-            out.putInt("remaining", engine.remaining(now, ZoneId.systemDefault()));
+            out.putInt("remaining", engine.remaining(now, zone));
             out.putInt("pending", engine.pending.size());
-            var zone = ZoneId.systemDefault();
             var clock = java.time.format.DateTimeFormatter.ofPattern("EEE HH:mm");
             var waiting = new ArrayList<String>();
             for (String key : engine.pending.keySet())
@@ -140,17 +187,21 @@ public class Bridge extends ContentProvider {
             out.putBoolean("enabled", Health.enabled(getContext()));
             var closes = engine.closesAt(now, zone);
             out.putString("closes", closes == null ? "" : clock.format(closes));
+            out.putString("closesApp", engine.closesApp());
             // Deadlines as epoch seconds on trusted time, so the UI can count down without asking again.
             out.putLong("nowEpoch", now.getEpochSecond());
             out.putLong("closesEpoch", closes == null ? 0 : closes.atZone(zone).toEpochSecond());
-            var lock = engine.restrictedUntil(now);
-            out.putLong("restrictEnd", lock == null ? 0 : lock.getEpochSecond());
+            var lock = engine.lockEnd(now, zone);
+            out.putLong("restrictEnd", lock == null || lock == java.time.Instant.MAX ? 0 : lock.getEpochSecond());
+            out.putBoolean("lockForever", lock == java.time.Instant.MAX);
+            out.putBoolean("lockScheduled", locked && engine.restrictedUntil(now) == null);
             var session = engine.sessionEndsAt(now, core.boot());
             out.putLong("sessionEnd", session == null ? 0 : session.getEpochSecond());
             var next = engine.nextOpen(now, zone);
             String opens = next == null ? "" : clock.format(next); // the UI counts down to it
             out.putString("next", opens);
             out.putLong("nextEpoch", next == null ? 0 : next.atZone(zone).toEpochSecond());
+            out.putString("nextApp", engine.nextApp(now, zone));
             var trial = engine.trialEnds();
             out.putLong("trialEpoch", trial != null && now.isBefore(trial) ? trial.getEpochSecond() : 0);
             out.putString("trial", trial != null && now.isBefore(trial) ? clock.format(trial.atZone(zone)) : "");
@@ -159,6 +210,21 @@ public class Bridge extends ContentProvider {
             out.putBoolean("notifications", ((android.app.NotificationManager) getContext()
                     .getSystemService(Context.NOTIFICATION_SERVICE)).areNotificationsEnabled());
             StatusWidget.capture(getContext(), core);
+        }
+        return out;
+    }
+
+    /** "app\tlongest gap in seconds this week" for protected apps with opens in the last 7 days. */
+    private static ArrayList<String> gaps(Core core, org.nodoomscroll.core.Engine engine,
+                                          java.time.Instant now, ZoneId zone) {
+        var out = new ArrayList<String>();
+        long weekStart = now.atZone(zone).toLocalDate().minusDays(6).atStartOfDay(zone).toInstant().toEpochMilli();
+        long nowMs = now.toEpochMilli();
+        for (String app : engine.settings.apps()) {
+            long[] times = core.store.opensSince(app, weekStart);
+            if (times.length == 0) continue;
+            long gap = org.nodoomscroll.core.Gaps.longest(times, weekStart, nowMs);
+            out.add(app + "\t" + gap / 1000);
         }
         return out;
     }

@@ -35,8 +35,9 @@ def main():
         if args.android_jar:
             compile_args += ["-cp", str(args.android_jar.resolve())]
         run(compile_args + [str(source) for source in sources]
-            + ["tests/EngineTest.java", "tests/ReliabilityTest.java", "tests/FeatureTest.java"])
-        for test in ("EngineTest", "ReliabilityTest", "FeatureTest"):
+            + ["tests/EngineTest.java", "tests/ReliabilityTest.java", "tests/FeatureTest.java",
+               "tests/AdvancedTest.java"])
+        for test in ("EngineTest", "ReliabilityTest", "FeatureTest", "AdvancedTest"):
             run([java, "-cp", classes, "org.nodoomscroll.core." + test])
     for test in ("compare_test.py", "contrast_test.py", "hook_test.py", "patch_test.py",
                  "request_test.py", "health_test.py", "feature_resources_test.py"):

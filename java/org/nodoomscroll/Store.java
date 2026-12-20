@@ -8,7 +8,7 @@ import android.database.sqlite.SQLiteOpenHelper;
 
 /** SQLite storage. Use only from the :enforcement process. */
 public class Store extends SQLiteOpenHelper {
-    public Store(Context context) { super(context, "nds.db", null, 1); }
+    public Store(Context context) { super(context, "nds.db", null, 2); }
 
     @Override
     public void onCreate(SQLiteDatabase db) {
@@ -16,10 +16,18 @@ public class Store extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE apps (name TEXT PRIMARY KEY)"); // fallback if state is damaged
         db.execSQL("CREATE TABLE stats (day TEXT, app TEXT, metric TEXT, value INTEGER NOT NULL,"
                 + " PRIMARY KEY (day, app, metric))");
+        opens(db);
     }
 
     @Override
-    public void onUpgrade(SQLiteDatabase db, int from, int to) { }
+    public void onUpgrade(SQLiteDatabase db, int from, int to) {
+        if (from < 2) opens(db);
+    }
+
+    private static void opens(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS opens (ts INTEGER NOT NULL, app TEXT NOT NULL)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS opens_ts ON opens (ts)");
+    }
 
     public void save(byte[] state, Iterable<String> protectedApps) {
         SQLiteDatabase db = getWritableDatabase();
@@ -83,6 +91,36 @@ public class Store extends SQLiteOpenHelper {
                 new String[] {day, app, metric})) {
             return c.moveToFirst() ? c.getInt(0) : 0;
         }
+    }
+
+    /** Sum of one metric across all apps on a day. */
+    public int sum(String day, String metric) {
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT COALESCE(SUM(value), 0) FROM stats WHERE day = ? AND metric = ?",
+                new String[] {day, metric})) {
+            return c.moveToFirst() ? c.getInt(0) : 0;
+        }
+    }
+
+    /** Records the time an app was opened (protected or substitute). */
+    public void open(long ts, String app) {
+        getWritableDatabase().execSQL("INSERT INTO opens VALUES (?, ?)", new Object[] {ts, app});
+    }
+
+    public void pruneOpens(long before) {
+        getWritableDatabase().execSQL("DELETE FROM opens WHERE ts < ?", new Object[] {before});
+    }
+
+    /** Open timestamps for one app at or after `since`, oldest first. */
+    public long[] opensSince(String app, long since) {
+        var out = new java.util.ArrayList<Long>();
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT ts FROM opens WHERE app = ? AND ts >= " + since + " ORDER BY ts", new String[] {app})) {
+            while (c.moveToNext()) out.add(c.getLong(0));
+        }
+        long[] result = new long[out.size()];
+        for (int i = 0; i < result.length; i++) result[i] = out.get(i);
+        return result;
     }
 
     /** Keeps 90 days including today. */

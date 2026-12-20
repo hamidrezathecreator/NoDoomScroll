@@ -27,7 +27,8 @@ from ui import components
 class Preview(Shell):
     def call(self, *args, **kwargs):
         return dict(EMPTY, apps=["example.app\tExample app\t"], selected=["example.app"],
-                    windows=["1,600,660,127,1"], nowEpoch=1_797_500_000, today="2026-12-17",
+                    windows=["1\t600\t660\t127\t1\t"], locks=["1\t1320\t420\t127\t1"],
+                    pools=["Social\t5\texample.app\t3"], nowEpoch=1_797_500_000, today="2026-12-17",
                     budget=10, remaining=10, enabled=True, connected=True, healthy=True,
                     serviceState="active", on=True, protected=True, heartbeatAge=0)
 
@@ -102,18 +103,45 @@ class ScreensTest(unittest.TestCase):
             self.assertIn(theme.title(), text)
         self.assertIn("Session-ending reminders", text)
         self.assertIn("Home-screen status widget", text)
+        self.assertIn("Budget pools", text)
+        self.assertIn("Cooldown after an emergency session", text)
+        self.draw(8, "Schedule")
+        schedule_text = labels(self.app.page)
+        self.assertIn("Focus lock schedule", schedule_text)
+        self.assertIn("Applies to: All protected apps", schedule_text)
+        self.draw(8, "Home")
+        self.assertIn("Budget pools", labels(self.app.page))
 
     def test_feature_sheets_open_in_every_theme(self):
         for theme in THEME_NAMES:
             self.app.theme = theme
             self.draw(8, "Apps")
             for create in (lambda: screens.limit_sheet(self.app, "example.app"),
-                           lambda: screens.groups_sheet(self.app), lambda: screens.group_editor(self.app)):
+                           lambda: screens.groups_sheet(self.app), lambda: screens.group_editor(self.app),
+                           lambda: screens.scope_sheet(self.app, (), lambda picked: None),
+                           lambda: screens.editor(self.app, 1, lock=True),
+                           lambda: screens.pools_sheet(self.app), lambda: screens.pool_editor(self.app)):
                 with self.subTest(theme=theme, create=create):
                     view = create()
                     Clock.tick()
                     self.assertGreater(view.height, 0)
                     view.dismiss(animation=False)
+
+    def test_schedule_editor_saves_scope_and_lock(self):
+        self.draw(8, "Schedule")
+        with patch.object(self.app, "change") as change:
+            view = screens.editor(self.app, 3, scope=("example.app",))
+            save = next(widget for widget in descendants(view) if isinstance(widget, components.Tap)
+                        and "Save window" in labels(widget))
+            save.dispatch("on_release")
+            change.assert_called_once_with("WINDOW", value=3, start=1080, end=1140, days=31, enabled=1,
+                                           apps="example.app")
+        with patch.object(self.app, "change") as change:
+            view = screens.editor(self.app, 2, 1320, 420, 127, 1, lock=True)
+            save = next(widget for widget in descendants(view) if isinstance(widget, components.Tap)
+                        and "Save focus lock" in labels(widget))
+            save.dispatch("on_release")
+            change.assert_called_once_with("LOCK", value=2, start=1320, end=420, days=127, enabled=1)
 
     def test_feature_controls_send_native_changes(self):
         self.draw(8, "Settings")
@@ -130,6 +158,10 @@ class ScreensTest(unittest.TestCase):
                              dict(name="Social", members=["example.app"], original=None))
             self.app.protect_group("Social", False)
             send.assert_called_with("groupProtect", "Social", value=0)
+            self.app.change("POOL", app="Social", value=5, apps="example.app")
+            send.assert_called_with("change", "POOL", app="Social", value=5, apps="example.app")
+            self.app.change("COOLDOWN", value=10)
+            send.assert_called_with("change", "COOLDOWN", value=10)
 
     def test_limit_and_group_editors_save_selected_values(self):
         self.draw(8, "Apps")

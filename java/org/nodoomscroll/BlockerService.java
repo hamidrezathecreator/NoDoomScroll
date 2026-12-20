@@ -37,6 +37,7 @@ public class BlockerService extends AccessibilityService {
     private String overlayTheme;
     private Decision overlayDecision;
     private boolean requesting;
+    private boolean cooldownShown;
     private Typeface regularFace, semiBoldFace;
 
     private final Runnable tick = new Runnable() {
@@ -241,10 +242,12 @@ public class BlockerService extends AccessibilityService {
             }
             if (target != null) usageApps.clear();
             track(target == null ? shown : null);
+            boolean cooling = why == Decision.BLOCKED_OUTSIDE_WINDOW && core.engine.cooldownRemaining(now) > 0;
             if (target == null) {
                 cancelWait();
                 hide();
-            } else if (!target.equals(blocked) || why != overlayDecision || !Objects.equals(overlayTheme,
+            } else if (!target.equals(blocked) || why != overlayDecision || cooling != cooldownShown
+                    || !Objects.equals(overlayTheme,
                     getSharedPreferences("setup", MODE_PRIVATE).getString("theme", "dark"))) {
                 cancelWait();
                 hide();
@@ -252,10 +255,22 @@ public class BlockerService extends AccessibilityService {
             } else {
                 refreshCountdown();
             }
+            EmergencyNotify.sync(this, core, target, why, now);
+            // A wait started from the notification shows on the block screen too.
+            if (target != null && target.equals(blocked) && waitEnd == 0 && target.equals(core.engine.waitingApp())
+                    && core.engine.waitEndElapsed() > 0) {
+                waitEnd = core.engine.waitEndElapsed();
+                requesting = true;
+                if (actions != null) actions.removeAllViews();
+            }
             if (target != null && target.equals(blocked) && waitEnd > 0) {
                 long left = (waitEnd - SystemClock.elapsedRealtime() + 999) / 1000;
                 if (left > 0) info.setText(String.format(Locale.getDefault(), "Wait %d:%02d", left / 60, left % 60));
                 else offerDurations();
+            } else if (target != null && target.equals(blocked) && cooldownShown) {
+                int left = core.engine.cooldownRemaining(now);
+                if (left > 0 && info != null)
+                    info.setText(String.format(Locale.getDefault(), "Emergency access in %d:%02d", left / 60, left % 60));
             }
             if ((why == Decision.BLOCKED_APP_LIMIT && accrued)
                     || SystemClock.elapsedRealtime() - lastSave > (usageApps.isEmpty() ? 30_000 : 5000)) {
@@ -344,7 +359,7 @@ public class BlockerService extends AccessibilityService {
             return;
         }
         if (foreground != null) core.count(foreground, "millis", t - since);
-        if (app != null) core.count(app, "opens", 1);
+        if (app != null) { core.count(app, "opens", 1); core.opened(app); }
         foreground = app;
         since = t;
     }
@@ -392,12 +407,15 @@ public class BlockerService extends AccessibilityService {
         if (countdown == null || facts == null) return;
         var zone = ZoneId.systemDefault();
         var now = core.now();
-        var next = core.engine.nextOpen(now, zone);
-        var lock = core.engine.restrictedUntil(now);
+        var next = blocked == null ? null : core.engine.nextOpen(blocked, now, zone);
+        var lock = core.engine.lockEnd(now, zone);
+        boolean lockedForever = lock == Instant.MAX;
         boolean damaged = core.engine.faulted;
         boolean capped = blocked != null && core.engine.limitRemaining(blocked, now, zone) == 0;
-        if (damaged || capped || next == null) {
+        if (damaged || capped || (next == null && !lockedForever)) {
             countdown.setText("");
+        } else if (lockedForever) {
+            countdown.setText("Locked");
         } else {
             long secs = Math.max(0, Duration.between(now.atZone(zone).toLocalDateTime(), next).getSeconds());
             countdown.setText((lock != null ? "Unlocks in " : "Opens in ") + clock(secs));
@@ -406,7 +424,8 @@ public class BlockerService extends AccessibilityService {
         if (!damaged) {
             if (next != null) f.append("\nAccess at ").append(
                     java.time.format.DateTimeFormatter.ofPattern("EEE HH:mm").format(next));
-            f.append("\nEmergency budget left: ").append(core.engine.remaining(now, zone)).append(" min");
+            f.append("\nEmergency budget left: ").append(blocked == null
+                    ? core.engine.remaining(now, zone) : core.engine.remainingFor(blocked, now, zone)).append(" min");
             if (capped) f.append("\nDaily app limit reached. Resets at ").append(String.format(Locale.ROOT,
                     "%02d:%02d", core.engine.settings.reset() / 60, core.engine.settings.reset() % 60));
             else if (blocked != null && core.engine.settings.limits().containsKey(blocked)) {
@@ -440,7 +459,9 @@ public class BlockerService extends AccessibilityService {
         var zone = ZoneId.systemDefault();
         var now = core.now();
         boolean damaged = core.engine.faulted;
-        boolean locked = core.engine.restrictedUntil(now) != null;
+        boolean locked = core.engine.isLocked(now, zone);
+        int cooldown = core.engine.cooldownRemaining(now);
+        cooldownShown = !damaged && why == Decision.BLOCKED_OUTSIDE_WINDOW && cooldown > 0;
         LinearLayout body = column();
         body.setGravity(Gravity.CENTER); // short content sits in the middle; long content scrolls
         ScrollView scroll = new ScrollView(this); // keeps the buttons reachable at large font sizes
@@ -497,6 +518,8 @@ public class BlockerService extends AccessibilityService {
 
         info = text(root, "", 18, "#FFB84D");
         info.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE); // a countdown every second would flood a screen reader
+        if (cooldownShown) info.setText(String.format(Locale.getDefault(), "Emergency access in %d:%02d",
+                cooldown / 60, cooldown % 60));
         button(root, "Leave", "#FF5A36", "#0E0F13", () -> {
             String leaving = blocked;
             safely(this::cancelWait);
@@ -510,8 +533,14 @@ public class BlockerService extends AccessibilityService {
         });
         actions = column();
         root.addView(actions);
-        if (!damaged && why == Decision.BLOCKED_OUTSIDE_WINDOW) button(actions, "Emergency access", null, "#A3A8B5", () -> {
-            int seconds = core.engine.beginWait(blocked, SystemClock.elapsedRealtime(), core.now(), zone);
+        if (!damaged && why == Decision.BLOCKED_OUTSIDE_WINDOW && cooldown == 0) button(actions, "Emergency access", null, "#A3A8B5", () -> {
+            int seconds;
+            try {
+                seconds = core.engine.beginWait(blocked, SystemClock.elapsedRealtime(), core.now(), zone);
+            } catch (IllegalStateException unavailable) {
+                if (info != null) info.setText("Emergency access is not available right now.");
+                return;
+            }
             requesting = true;
             waitEnd = SystemClock.elapsedRealtime() + seconds * 1000L;
             core.count(blocked, "requests", 1);
@@ -539,6 +568,8 @@ public class BlockerService extends AccessibilityService {
                     core.save();
                     requesting = false;
                     hide();
+                } else if (info != null) {
+                    info.setText("Emergency access is not available right now.");
                 }
             });
         }
@@ -621,11 +652,13 @@ public class BlockerService extends AccessibilityService {
     }
 
     private void hide() {
+        EmergencyNotify.cancel(this);
         View view = overlay;
         overlay = null;
         blocked = null;
         waitEnd = 0;
         requesting = false;
+        cooldownShown = false;
         info = null;
         countdown = null;
         facts = null;

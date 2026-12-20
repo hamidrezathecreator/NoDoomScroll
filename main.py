@@ -17,12 +17,15 @@ Intent = autoclass("android.content.Intent")
 AndroidSettings = autoclass("android.provider.Settings")
 SystemClock = autoclass("android.os.SystemClock")
 
-LISTS = ("apps", "browsers", "windows", "selected", "pendingList", "stats", "appLimits")
-SLOW = ("apps", "browsers", "stats")  # only sent when asked for; the last copy is kept in between
-STRINGS = ("baseline", "next", "closes", "trial", "today", "activated", "error", "groupsJson", "theme")
-LONGS = ("nowEpoch", "closesEpoch", "nextEpoch", "restrictEnd", "sessionEnd", "trialEpoch")
-NUMBERS = ("remaining", "budget", "reset", "level", "nowMinute", "baselineDay")
-FLAGS = ("protected", "connected", "enabled", "faulted", "advanced", "on", "notifications", "stoic", "reminders")
+LISTS = ("apps", "browsers", "windows", "selected", "pendingList", "stats", "appLimits",
+         "locks", "pools", "gaps")
+SLOW = ("apps", "browsers", "stats", "gaps")  # only sent when asked for; the last copy is kept in between
+STRINGS = ("baseline", "next", "closes", "trial", "today", "activated", "error", "groupsJson", "theme",
+           "nextApp", "closesApp")
+LONGS = ("nowEpoch", "closesEpoch", "nextEpoch", "restrictEnd", "sessionEnd", "trialEpoch", "cooldownEnd")
+NUMBERS = ("remaining", "budget", "reset", "level", "nowMinute", "baselineDay", "cooldown")
+FLAGS = ("protected", "connected", "enabled", "faulted", "advanced", "on", "notifications", "stoic",
+         "reminders", "lockForever", "lockScheduled")
 HEALTH_FLAGS = ("healthy", "enabled", "connected")
 HEALTH_LONGS = ("heartbeatAge", "healthObserved")
 

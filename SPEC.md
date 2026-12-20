@@ -348,3 +348,31 @@ Give the builder this whole document, then one phase prompt at a time.
 - Broken protection is never shown as protected.
 - Known limitations are stated in the app.
 - The app works without internet access.
+
+## 17. Round 4 changes (version 0.0.3)
+
+These amend sections 3, 4, 5, 6, 10 and 11.3:
+
+- **Schedules per app (sections 3 and 4):** windows can be scoped to a set of apps. An app with its own
+  windows follows only those; other protected apps follow the shared windows (empty scope). The week
+  overview shows shared windows. "One policy applies to all protected apps" becomes "shared windows apply
+  unless an app has its own".
+- **Budget pools (section 6):** up to 10 disjoint named pools, each with its own daily emergency budget,
+  wait level and session count. Apps not in a pool share the global budget. The daily reset refills every
+  pool. Raising any protected app's effective allowance is loosening (24 h after the trial); lowering it
+  applies immediately.
+- **Cooldown (section 6):** after an emergency session ends, emergency access is unavailable for the
+  configured cooldown (0–60 min, default 5). It is derived from the persisted session end, so reboot does
+  not escape it; 0 disables it. Shorter cooldown is loosening; longer is tightening.
+- **Scheduled focus lock (section 5):** recurring lock windows block every protected app inside windows
+  and while protection is off; emergency access still works. Adding or extending is tightening; removing
+  or shortening is loosening.
+- **Widget (section 11.3):** shows window state and a live countdown, an emergency-minutes ring, pool
+  minutes when pools exist, and a factual rewarding line (emergency-free streak or times walked away
+  today). No check-age wording.
+- **Emergency notification:** while an app is blocked, a notification can start the same emergency wait
+  and then offer the same 1/2/5 minute choices; it never bypasses the wait or the budget.
+- **Stats (sections 6A and 10):** calm factual weekly comparison lines, emergency-free and no-open
+  streaks, and the longest gap between opens in the last 7 days. Opening timestamps are kept locally for
+  90 days.
+- **State:** format version 4; versions 1–3 load and migrate. Older builds cannot read version 4.

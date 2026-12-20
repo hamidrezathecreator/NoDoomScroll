@@ -101,13 +101,54 @@ final class Core {
             throw failure;
         }
         context.getSharedPreferences("backup", Context.MODE_PRIVATE).edit()
-                .putStringSet("apps", engine.settings.on() || engine.restrictedUntil(now()) != null
+                .putStringSet("apps", engine.settings.on() || engine.isLocked(now(), ZoneId.systemDefault())
                         ? engine.settings.apps() : Collections.emptySet()).apply();
     }
 
     int blockedToday(String app) {
         return store.value(now().atZone(ZoneId.systemDefault()).toLocalDate().toString(), app, "blocked");
     }
+
+    /** Sum of one metric (leave, blocked, sessions, ...) across all apps today. */
+    int todayTotal(String metric) {
+        return store.sum(now().atZone(ZoneId.systemDefault()).toLocalDate().toString(), metric);
+    }
+
+    /** Consecutive days ending today with no emergency session, bounded by activation and 90 days. */
+    int emergencyFreeDays() {
+        if (engine.activatedAt() == null) return 0;
+        var zone = ZoneId.systemDefault();
+        var today = now().atZone(zone).toLocalDate();
+        var start = engine.activatedAt().atZone(zone).toLocalDate();
+        if (!today.toString().equals(streakDay)) {
+            // The streak ending yesterday only changes once a day, so it is cached per day.
+            int limit = (int) Math.min(90, Math.max(0, java.time.temporal.ChronoUnit.DAYS.between(start, today) + 1));
+            streakBase = limit <= 1 ? 0 : Streaks.current(today.minusDays(1), limit - 1,
+                    day -> store.sum(day.toString(), "sessions") == 0);
+            streakDay = today.toString();
+        }
+        return store.sum(today.toString(), "sessions") == 0 ? streakBase + 1 : 0;
+    }
+
+    private String streakDay = "";
+    private int streakBase;
+
+    /** Records the time a protected or substitute app was opened, for "longest gap" facts. */
+    void opened(String app) {
+        try {
+            long ts = now().toEpochMilli();
+            store.open(ts, app);
+            String day = now().atZone(ZoneId.systemDefault()).toLocalDate().toString();
+            if (!day.equals(opensPruned)) {
+                store.pruneOpens(ts - 90L * 86_400_000L);
+                opensPruned = day;
+            }
+        } catch (RuntimeException failure) {
+            Diagnostics.record(context, DiagnosticLog.Event.STATS_FAILED, failure);
+        }
+    }
+
+    private String opensPruned = "";
 
     void count(String app, String metric, long add) {
         String day = now().atZone(ZoneId.systemDefault()).toLocalDate().toString();

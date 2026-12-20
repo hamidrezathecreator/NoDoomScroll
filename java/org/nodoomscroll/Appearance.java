@@ -4,12 +4,13 @@ import android.content.Context;
 
 final class Appearance {
     static final String[] NAMES = {"dark", "light", "forest", "ocean", "amoled"};
+    // Token order matches ui/theme.py: bg surface raised text muted accent on_accent success warning error
     private static final String[][] COLORS = {
-        {"#0E0F13", "#181A20", "#22252D", "#F4F5F7", "#A3A8B5", "#FF5A36", "#0E0F13", "#FFB84D"},
-        {"#F6F6F4", "#FFFFFF", "#ECECE8", "#15171C", "#565B66", "#B83216", "#FFFFFF", "#8A5300"},
-        {"#091610", "#112219", "#193023", "#F0F7F1", "#B4C9BC", "#7DE3A5", "#091610", "#FFD083"},
-        {"#091320", "#102033", "#192D43", "#F1F6FC", "#B6C8DD", "#84C5FF", "#091320", "#FFD083"},
-        {"#000000", "#080808", "#171717", "#FFFFFF", "#B8B8B8", "#FF967B", "#000000", "#FFD083"}
+        {"#0E0F13", "#181A20", "#22252D", "#F4F5F7", "#A3A8B5", "#FF5A36", "#0E0F13", "#3DD68C", "#FFB84D", "#FF6B78"},
+        {"#F6F6F4", "#FFFFFF", "#ECECE8", "#15171C", "#565B66", "#B83216", "#FFFFFF", "#13784A", "#8A5300", "#B4232F"},
+        {"#091610", "#112219", "#193023", "#F0F7F1", "#B4C9BC", "#7DE3A5", "#091610", "#7DE3A5", "#FFD083", "#FFA6AE"},
+        {"#091320", "#102033", "#192D43", "#F1F6FC", "#B6C8DD", "#84C5FF", "#091320", "#7DE3A5", "#FFD083", "#FFA6AE"},
+        {"#000000", "#080808", "#171717", "#FFFFFF", "#B8B8B8", "#FF967B", "#000000", "#7DE3A5", "#FFD083", "#FFA6AE"}
     };
 
     static boolean valid(String name) {

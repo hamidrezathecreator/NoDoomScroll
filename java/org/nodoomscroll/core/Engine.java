@@ -23,7 +23,9 @@ public class Engine {
     Instant firstActivation, zoneUntil, restrictUntil;
     ZoneId oldZone;
     LocalDate budgetDay;
-    int spent, sessions;
+    // Per-pool spent/sessions; key "" is the global (unpooled) budget.
+    final Map<String, Integer> spent = new HashMap<>();
+    final Map<String, Integer> sessions = new HashMap<>();
     final Map<String, Long> appMillis = new HashMap<>();
     String sessionApp, lastRequest, waitApp;
     Instant sessionEnd;
@@ -54,6 +56,7 @@ public class Engine {
     /** Read-only, for display. */
     public Instant pendingAt(String key) { return pending.get(key).at(); }
     public Instant trialEnds() { return firstActivation == null ? null : firstActivation.plus(TRIAL); }
+    public Instant activatedAt() { return firstActivation; }
 
     public void cancel(String key) { pending.remove(key); }
 
@@ -90,72 +93,118 @@ public class Engine {
             return settings.apps().contains(app)
                     ? Decision.BLOCKED_BUDGET_EXHAUSTED : Decision.ALLOWED_NOT_PROTECTED;
         tick(now);
-        boolean locked = restrictedUntil(now) != null;
+        boolean locked = isLocked(now, zone);
         if (!settings.apps().contains(app) || (!settings.on() && !locked)) return Decision.ALLOWED_NOT_PROTECTED;
         if (limitRemaining(app, now, zone) == 0) return Decision.BLOCKED_APP_LIMIT;
-        boolean scheduled = !locked && open(now, zone)
-                && (zoneUntil == null || !now.isBefore(zoneUntil) || open(now, oldZone));
+        boolean scheduled = !locked && open(now, zone, app)
+                && (zoneUntil == null || !now.isBefore(zoneUntil) || open(now, oldZone, app));
         if (scheduled) return Decision.ALLOWED_SCHEDULED;
         if (app.equals(sessionApp) && boot == sessionBoot && now.isBefore(sessionEnd))
             return Decision.ALLOWED_EMERGENCY;
-        return remaining(now, zone) > 0
+        return remainingFor(app, now, zone) > 0
                 ? Decision.BLOCKED_OUTSIDE_WINDOW : Decision.BLOCKED_BUDGET_EXHAUSTED;
     }
 
     private static final LocalDateTime MONDAY = LocalDateTime.of(2024, 1, 1, 0, 0);
-    private Settings weekFor;
-    private BitSet week;
 
-    /** Every minute of the week covered by a window, rebuilt only when the settings change. */
-    private BitSet week() {
-        if (weekFor != settings) {
-            var bits = new BitSet(7 * 1440);
-            for (int i = 0; i < 7 * 1440; i++) {
-                var t = MONDAY.plusMinutes(i);
-                if (settings.windows().values().stream().anyMatch(w -> w.contains(t))) bits.set(i);
-            }
-            week = bits;
-            weekFor = settings;
-        }
-        return week;
+    // Week bitmap per scope: shared (key null) plus one per scoped app. Rebuilt when settings change.
+    private Settings weekFor;
+    private final Map<String, BitSet> weeks = new HashMap<>();
+
+    private BitSet weekFor(String app) {
+        if (weekFor != settings) { weeks.clear(); weekFor = settings; }
+        return weeks.computeIfAbsent(app, this::buildWeek);
     }
 
-    private boolean openAt(LocalDateTime t) {
-        return week().get((t.getDayOfWeek().getValue() - 1) * 1440 + t.getHour() * 60 + t.getMinute());
+    private BitSet buildWeek(String app) {
+        var bits = new BitSet(7 * 1440);
+        // An app with any scoped window follows only its own windows; otherwise the shared ones apply.
+        boolean own = settings.windows().values().stream().anyMatch(w -> w.apps().contains(app));
+        for (int i = 0; i < 7 * 1440; i++) {
+            var t = MONDAY.plusMinutes(i);
+            if (settings.windows().values().stream().anyMatch(w ->
+                    (own ? w.apps().contains(app) : w.apps().isEmpty()) && w.contains(t))) bits.set(i);
+        }
+        return bits;
+    }
+
+    private boolean openAt(LocalDateTime t, String app) {
+        return weekFor(app).get((t.getDayOfWeek().getValue() - 1) * 1440 + t.getHour() * 60 + t.getMinute());
     }
 
     /**
-     * Next time access opens, searching 8 days; null if none. While a focus lock runs, the search starts
-     * when it ends.
+     * Next time access opens for `app`, searching 8 days; null if none. While a lock runs, the search
+     * starts when it ends.
      */
-    public LocalDateTime nextOpen(Instant now, ZoneId zone) {
-        Instant from = restrictedUntil(now) == null ? now : restrictUntil;
+    public LocalDateTime nextOpen(String app, Instant now, ZoneId zone) {
+        Instant lock = lockEnd(now, zone);
+        if (lock == Instant.MAX) return null; // locked indefinitely
+        Instant from = lock == null ? now : lock;
         var exact = LocalDateTime.ofInstant(from, zone).withNano(0);
         var t = exact.withSecond(0);
-        if (from != now && openAt(t)) return exact; // the lock ends inside an open window
+        if (from != now && openAt(t, app)) return exact; // the lock ends inside an open window
         for (int i = 1; i <= 8 * 1440; i++) {
             var at = t.plusMinutes(i);
-            if (openAt(at)) return at;
+            if (openAt(at, app)) return at;
         }
         return null;
     }
 
-    /** If access is open now, the first minute it is not (searching 8 days); null if not open or never closes. */
-    public LocalDateTime closesAt(Instant now, ZoneId zone) {
-        if (!open(now, zone) || restrictedUntil(now) != null) return null;
+    /** Next time any protected app opens; the earliest across all of them. */
+    public LocalDateTime nextOpen(Instant now, ZoneId zone) {
+        if (settings.apps().isEmpty()) return nextOpen("", now, zone);
+        LocalDateTime soonest = null;
+        for (String app : settings.apps()) {
+            LocalDateTime at = nextOpen(app, now, zone);
+            if (at != null && (soonest == null || at.isBefore(soonest))) soonest = at;
+        }
+        return soonest;
+    }
+
+    /** The app whose next window opens first, or "" when none is protected. */
+    public String nextApp(Instant now, ZoneId zone) {
+        String who = null;
+        LocalDateTime soonest = null;
+        for (String app : settings.apps()) {
+            LocalDateTime at = nextOpen(app, now, zone);
+            if (at != null && (soonest == null || at.isBefore(soonest))) { soonest = at; who = app; }
+        }
+        return who == null ? "" : who;
+    }
+
+    /** If access is open now for `app`, the first minute it is not (searching 8 days). */
+    public LocalDateTime closesAt(String app, Instant now, ZoneId zone) {
+        if (!open(now, zone, app) || isLocked(now, zone)) return null;
         var t = LocalDateTime.ofInstant(now, zone).withSecond(0).withNano(0);
         for (int i = 1; i <= 8 * 1440; i++) {
             var at = t.plusMinutes(i);
-            if (!openAt(at)) return at;
+            if (!openAt(at, app)) return at;
         }
         return null;
     }
 
-    private boolean open(Instant now, ZoneId zone) {
-        return openAt(LocalDateTime.ofInstant(now, zone));
+    /** Earliest close across protected apps that are open now; null if none. */
+    public LocalDateTime closesAt(Instant now, ZoneId zone) {
+        LocalDateTime soonest = null;
+        String who = "";
+        for (String app : settings.apps().isEmpty() ? Collections.singletonList("") : settings.apps()) {
+            LocalDateTime at = closesAt(app, now, zone);
+            if (at != null && (soonest == null || at.isBefore(soonest))) { soonest = at; who = app; }
+        }
+        closingApp = who;
+        return soonest;
     }
 
-    // ---- focus lock ----
+    /** Set by the last closesAt(now, zone) call: the app whose window closes first ("" if shared/none). */
+    private String closingApp = "";
+
+    public String closesApp() { return closingApp; }
+
+    private boolean open(Instant now, ZoneId zone, String app) {
+        return openAt(LocalDateTime.ofInstant(now, zone), app);
+    }
+
+    // ---- focus lock (manual + scheduled) ----
 
     /** Blocks every protected app from now until now + minutes, whatever the windows say. It only ever grows. */
     public void restrictFor(int minutes, Instant now) {
@@ -166,9 +215,40 @@ public class Engine {
         if (restrictUntil == null || end.isAfter(restrictUntil)) restrictUntil = end;
     }
 
-    /** The end of a running focus lock, or null. */
+    /** The end of the running manual focus lock, or null. */
     public Instant restrictedUntil(Instant now) {
         return restrictUntil != null && now.isBefore(restrictUntil) ? restrictUntil : null;
+    }
+
+    /** The end of the next contiguous scheduled lock (touching locks merge), or null. Instant.MAX if never. */
+    private Instant scheduledLockEnd(Instant now, ZoneId zone) {
+        if (settings.locks().isEmpty()) return null;
+        var t = LocalDateTime.ofInstant(now, zone).withSecond(0).withNano(0);
+        int minute = (t.getDayOfWeek().getValue() - 1) * 1440 + t.getHour() * 60 + t.getMinute();
+        if (!lockAt(t)) return null;
+        // Walk forward while covered; wrap at week end (a full-week lock never ends).
+        for (int i = 1; i <= 7 * 1440; i++) {
+            if (!lockAt(t.plusMinutes(i))) return t.plusMinutes(i).atZone(zone).toInstant();
+        }
+        return Instant.MAX; // covers the whole week
+    }
+
+    private boolean lockAt(LocalDateTime t) {
+        return settings.locks().values().stream().anyMatch(w -> w.contains(t));
+    }
+
+    /** Whether a lock (manual or scheduled) is active now. */
+    public boolean isLocked(Instant now, ZoneId zone) {
+        return restrictedUntil(now) != null || scheduledLockEnd(now, zone) != null;
+    }
+
+    /** The end of the active lock (manual or scheduled), or null. */
+    public Instant lockEnd(Instant now, ZoneId zone) {
+        Instant manual = restrictedUntil(now);
+        Instant sched = scheduledLockEnd(now, zone);
+        if (manual == null) return sched;
+        if (sched == null) return manual;
+        return manual.isAfter(sched) ? manual : sched;
     }
 
     /** The end of the running emergency session on this boot, or null. */
@@ -177,22 +257,47 @@ public class Engine {
                 ? sessionEnd : null;
     }
 
-    // ---- budget and wait ----
+    // ---- budget pools, limits and wait ----
 
-    public int remaining(Instant now, ZoneId zone) {
+    /** The pool key for an app: the pool name it belongs to, or "" for the global budget. */
+    private String poolOf(String app) {
+        for (var entry : settings.pools().entrySet()) {
+            if (entry.getValue().apps().contains(app)) return entry.getKey();
+        }
+        return "";
+    }
+
+    private void rollDay(Instant now, ZoneId zone) {
         LocalDate day = LocalDateTime.ofInstant(now, zone).minusMinutes(settings.reset()).toLocalDate();
         if (budgetDay == null || day.isAfter(budgetDay)) { // only ever moves forward
             budgetDay = day;
-            spent = 0;
-            sessions = 0;
+            spent.clear();
+            sessions.clear();
             appMillis.clear();
         }
-        return Math.max(0, settings.budget() - spent);
+    }
+
+    /** Remaining global emergency minutes (unpooled budget). */
+    public int remaining(Instant now, ZoneId zone) {
+        return remainingPool("", now, zone);
+    }
+
+    /** Remaining emergency minutes in a pool ("" is the global budget). */
+    public int remainingPool(String pool, Instant now, ZoneId zone) {
+        rollDay(now, zone);
+        int total = pool.isEmpty() ? settings.budget()
+                : settings.pools().containsKey(pool) ? settings.pools().get(pool).budget() : settings.budget();
+        return Math.max(0, total - spent.getOrDefault(pool, 0));
+    }
+
+    /** Remaining emergency minutes for the app's pool (or global). */
+    public int remainingFor(String app, Instant now, ZoneId zone) {
+        return remainingPool(poolOf(app), now, zone);
     }
 
     public void recordUsage(String app, long millis, Instant now, ZoneId zone) {
         if (millis < 0) throw new IllegalArgumentException("negative usage");
-        remaining(now, zone);
+        rollDay(now, zone);
         if (settings.apps().contains(app)) {
             Instant resetAt = budgetDay.atStartOfDay().plusMinutes(settings.reset()).atZone(zone).toInstant();
             millis = Math.min(millis, Math.max(0, Duration.between(resetAt, now).toMillis()));
@@ -202,19 +307,28 @@ public class Engine {
     }
 
     public long limitRemaining(String app, Instant now, ZoneId zone) {
-        remaining(now, zone);
+        rollDay(now, zone);
         Integer limit = settings.limits().get(app);
         return limit == null ? Long.MAX_VALUE : Math.max(0, limit * 60_000L - appMillis.getOrDefault(app, 0L));
+    }
+
+    /** Remaining cooldown after the last emergency session, in seconds; 0 while a session runs or when none. */
+    public int cooldownRemaining(Instant now) {
+        if (settings.cooldown() == 0 || sessionEnd == null || now.isBefore(sessionEnd)) return 0;
+        Instant end = sessionEnd.plus(Duration.ofMinutes(settings.cooldown()));
+        if (!now.isBefore(end)) return 0;
+        long left = Duration.between(now, end).getSeconds();
+        return (int) Math.min(Integer.MAX_VALUE, Math.max(1, left));
     }
 
     public Instant accessEndsAt(String app, Instant now, ZoneId zone, int boot) {
         Decision decision = decide(app, now, zone, boot);
         Instant end = decision == Decision.ALLOWED_EMERGENCY ? sessionEndsAt(now, boot) : null;
         if (decision == Decision.ALLOWED_SCHEDULED) {
-            var closes = closesAt(now, zone);
+            var closes = closesAt(app, now, zone);
             if (closes != null) end = closes.atZone(zone).toInstant();
             if (oldZone != null && zoneUntil != null && now.isBefore(zoneUntil)) {
-                var oldClose = closesAt(now, oldZone);
+                var oldClose = closesAt(app, now, oldZone);
                 Instant oldEnd = oldClose == null ? null : oldClose.atZone(oldZone).toInstant();
                 if (oldEnd != null && (end == null || oldEnd.isBefore(end))) end = oldEnd;
             }
@@ -231,7 +345,7 @@ public class Engine {
 
     public List<Integer> choices(String app, Instant now, ZoneId zone) {
         long cap = limitRemaining(app, now, zone);
-        int left = remaining(now, zone);
+        int left = remainingFor(app, now, zone);
         if (cap != Long.MAX_VALUE) left = Math.min(left, (int) ((cap + 59_999) / 60_000));
         return choices(left);
     }
@@ -245,22 +359,32 @@ public class Engine {
 
     /** elapsed is elapsedRealtime in milliseconds. Returns the wait in seconds. */
     public int beginWait(String app, long elapsed, Instant now, ZoneId zone) {
-        if (faulted || remaining(now, zone) == 0 || limitRemaining(app, now, zone) == 0)
+        if (faulted || remainingFor(app, now, zone) == 0 || limitRemaining(app, now, zone) == 0)
             throw new IllegalStateException("no emergency access");
+        if (cooldownRemaining(now) > 0) throw new IllegalStateException("emergency access is cooling down");
         waitApp = app;
         waitStart = elapsed;
-        return waitSeconds = WAITS[Math.min(2, settings.level() + sessions)];
+        int level = settings.level() + sessions.getOrDefault(poolOf(app), 0);
+        return waitSeconds = WAITS[Math.min(2, level)];
     }
 
     public void cancelWait() { waitApp = null; }
+
+    /** The app a wait is running for, or null. */
+    public String waitingApp() { return waitApp; }
+
+    /** elapsedRealtime millis when the running wait ends, or 0 when no wait is running. */
+    public long waitEndElapsed() { return waitApp == null ? 0 : waitStart + waitSeconds * 1000L; }
 
     public boolean startSession(String requestId, String app, int minutes, long elapsed,
                                 Instant now, ZoneId zone, int boot) {
         if (requestId.equals(lastRequest)) return true; // retry: already charged
         if (faulted || !app.equals(waitApp) || elapsed - waitStart < waitSeconds * 1000L
-                || !choices(app, now, zone).contains(minutes) || limitRemaining(app, now, zone) == 0) return false;
-        spent += minutes;
-        sessions++;
+                || !choices(app, now, zone).contains(minutes) || limitRemaining(app, now, zone) == 0
+                || cooldownRemaining(now) > 0) return false;
+        String key = poolOf(app);
+        spent.merge(key, minutes, Integer::sum);
+        sessions.merge(key, 1, Integer::sum);
         sessionApp = app;
         sessionEnd = now.plus(Duration.ofMinutes(minutes));
         sessionBoot = boot;

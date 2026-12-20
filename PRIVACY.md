@@ -10,11 +10,13 @@ or logs screen text or input.
 
 **Stored on your phone:** your settings and schedules; the list of installed launchable apps' icons
 (cache); daily counts of openings, time, blocks, choices and emergency use for protected apps and common
-substitute apps (video, social, browsers), kept for 90 days.
-Per-app daily allowances and their current counters are stored with protection settings. Group names
+substitute apps (video, social, browsers), kept for 90 days; and the time of each opening of those apps,
+also kept for 90 days (used for the "longest gap" fact). Per-app daily allowances, budget pools, scheduled
+focus locks, cooldown and their current counters are stored with protection settings. Group names
 and membership, reminder preferences, and the selected theme stay on the phone. The optional home-screen
-widget stores its last check time, protection result, and emergency budget snapshot, which are visible
-on the home screen. Session-ending reminders use local on-screen messages; nothing is sent elsewhere.
+widget stores a snapshot of the window state, emergency minutes, pool minutes and today's wins, which are
+visible on the home screen. Session-ending reminders use local on-screen messages; the emergency
+notification is posted locally while an app is blocked. Nothing is sent elsewhere.
 
 **Local diagnostics:** the latest 64 service lifecycle and error events are kept on your phone. They
 contain timestamps, event names, and exception class names, without error messages, screen content,

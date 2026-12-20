@@ -66,6 +66,10 @@ WIDGET = """    <receiver android:name="org.nodoomscroll.StatusWidget"
     </receiver>
 """
 
+EMERGENCY = """    <receiver android:name="org.nodoomscroll.EmergencyReceiver"
+        android:process=":enforcement" android:exported="false" />
+"""
+
 
 def patch_manifest(text):
     if text.count("</application>") != 1:
@@ -75,6 +79,8 @@ def patch_manifest(text):
         text = text.replace("</application>", SERVICE + "    </application>")
     if "org.nodoomscroll.StatusWidget" not in text:
         text = text.replace("</application>", WIDGET + "    </application>")
+    if "org.nodoomscroll.EmergencyReceiver" not in text:
+        text = text.replace("</application>", EMERGENCY + "    </application>")
     return text
 
 

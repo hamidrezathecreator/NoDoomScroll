@@ -25,12 +25,14 @@ Devices: Android 10, 13, 15, 16, 17, Samsung, Xiaomi: none recorded.
 ## Reliability regression checks (20 Dec 2026)
 - Install portable test dependencies with `python -m pip install -r requirements-test.txt` first.
   CI installs these before verification; `packaging` is required by the Buildozer patch regression test.
-- `python tools/verify.py`: 68 engine checks, 360 reliability checks (including corrupt/truncated state,
+- `python tools/verify.py`: 68 engine checks, 393 reliability checks (including corrupt/truncated state,
   atomic reload, session replacement, heartbeat expiry, bounded diagnostics), request/recovery tests,
-  health labels, 58 limit/group/reminder checks, widget registration/palette checks, and the existing
-  comparison/contrast/build-hook checks. All 95 theme contrast pairs pass.
+  health labels, 58 limit/group/reminder checks, 69 advanced checks (per-app windows, budget pools,
+  cooldown, scheduled focus locks, gaps and streaks), widget registration/drawable/palette checks, and the
+  existing comparison (22 checks)/contrast/build-hook checks. All 95 theme contrast pairs pass.
 - `python tests/ui_smoke_test.py` with Kivy 2.3.1: real widgets for all setup steps, app tabs, and feature
-  sheets in all five themes, recovery/diagnostic controls, saving/failure feedback, and unverified health states.
+  sheets (including scope picker, lock editor, budget pools and pool editor) in all five themes,
+  recovery/diagnostic controls, saving/failure feedback, and unverified health states.
   Repeat with `KIVY_METRICS_FONTSCALE=1.3`; on headless Linux use `xvfb-run -a`.
 - All Java sources compile locally with `--release 17` against Google's Android API 35 SDK; engine: 68/68.
 - AAPT2 34 compiles all resources and links the injected manifest against Android API 35, including
@@ -73,7 +75,14 @@ Use one unimportant protected app first. Keep a previous signed APK for update t
 | Group create/edit/rename/delete | Membership survives restart; deleting group preserves protection; protect/unprotect all respects delays | Not run |
 | Increase/remove cap after trial | Pending change appears, survives restart, can be cancelled, applies after 24 hours | Not run |
 | Session-ending reminders | One brief reminder near each deadline; Settings toggle disables reminders without extending access | Not run |
-| Add/resize/tap status widget | Last-check age and budget snapshot remain readable; tap opens app; disconnect/reboot never implies live protection | Not run |
+| Add/resize/tap status widget | Window state (open/partly/blocked/lock), live countdown to close/open, emergency ring, pools line, reward line; no check age; tap opens app; "Not protected" when unhealthy | Not run |
+| Per-app schedules | Scoped window overrides shared for that app; other apps use shared; block screen and Home name the app; adding time waits 24h after trial | Not run |
+| Budget pools | Pooled app spends only its pool; wait level rises per pool; reset refills; raising waits 24h, lowering applies at once; overlapping apps rejected with a message | Not run |
+| Cooldown | After a session ends, block screen shows "Emergency access in m:ss" then the button returns; Home card counts down; reboot does not escape it; 0 disables | Not run |
+| Scheduled focus lock | Locks inside a window and while protection is off; unlocks at the end; touching locks merge; adding immediate, removing waits 24h; emergency still works | Not run |
+| Emergency notification | While blocked: Emergency access → wait countdown → 1/2/5 min buttons; Leave/screen-off cancels; denied notifications leave the block screen flow unchanged | Not run |
+| Stats nudges and streaks | This week comparison, per-app lines, emergency-free/no-open streaks, longest gap between opens this week; days counted from activation | Not run |
+| Upgrade from previous signed build (state v3 → v4) | Settings, windows, limits, pools (none), locks (none) and budgets survive; selected apps still blocked | Not run |
 | All five themes | App, block screen, emergency sheet, and widget match; selection survives restart; controls work at 1.3x text | Not run |
 | 100 launches and a week of use | At least 95 blocked within 500 ms; no ANRs/crashes; record battery comparison with protection off/on | Not run |
 

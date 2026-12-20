@@ -65,3 +65,29 @@ Numbers are spec sections. Run: javac -d out java/org/nodoomscroll/core/*.java t
 ## Outside the engine, run by script
 - 11.4 contrast of every text/background pair, both themes: tests/contrast_test.py
 - Manifest patch is idempotent, ordered correctly, Gradle level raised: tests/hook_test.py
+- Widget registration, new widget ids (countdown timer, no check-age), themed drawables, 10-token palettes,
+  emergency receiver: tests/feature_resources_test.py
+
+## Round 4 rules (tests/AdvancedTest.java, 69 checks)
+Run: javac -d out java/org/nodoomscroll/core/*.java tests/AdvancedTest.java && java -cp out org.nodoomscroll.core.AdvancedTest
+
+Per-app schedules: own windows override shared; disabled own window leaves the app blocked; adding a
+scoped window that adds time waits; narrowing applies at once; removing a narrower scoped window waits;
+scope survives restart; nextOpen/closesAt/nextApp/closesApp per app and summary.
+
+Budget pools: pooled app uses its pool budget; unpooled uses global; choices respect pool; spending
+blocks with no emergency; global untouched; wait level per pool; reset refills; raising a pool budget
+waits; lowering applies at once; adding a smaller pool applies at once; removing a pool that loosens
+waits; range and overlap validation; pools and per-pool spending survive restart.
+
+Cooldown: none while a session runs; starts at session end; blocks a new wait; rejects a session started
+after it; ends after its length; derived across reboot; zero disables; replacement session moves it;
+longer applies at once, shorter waits.
+
+Scheduled focus locks: blocks inside a window; ends at the scheduled time; window applies after; nextOpen
+starts at lock end; closesAt null while locked; blocks with protection off; emergency allowed during lock;
+touching locks merge; manual lock extends; full-week lock never ends and has no next open; adding applies
+at once, removing waits 24h; locks survive restart.
+
+Gaps and streaks: longest gap between opens; single open; no opens; outside-window opens ignored; quiet
+streak counts today backwards; limit reached; not quiet today gives zero.

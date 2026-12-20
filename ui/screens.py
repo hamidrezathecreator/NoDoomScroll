@@ -15,7 +15,7 @@ from kivy.uix.textinput import TextInput
 
 from . import components as c
 from . import theme as T
-from .compare import history, weeks
+from .compare import history, weeks, by_app, nudge, app_nudges, quiet_streaks, emergency_free
 from .wheel import ROW, SHOWN, TimeWheels
 from . import health
 
@@ -41,7 +41,40 @@ def hhmm(m):
 
 
 def windows(s):
-    return [tuple(map(int, w.split(","))) for w in s["windows"]]
+    """[(id, start, end, days, enabled, scope)] where scope is a tuple of packages (empty = shared)."""
+    out = []
+    for w in s["windows"]:
+        parts = w.split("\t")
+        if len(parts) < 5:
+            continue
+        ident, start, end, mask, on = (int(x) for x in parts[:5])
+        scope = tuple(p for p in parts[5].split(",") if p) if len(parts) > 5 else ()
+        out.append((ident, start, end, mask, on, scope))
+    return out
+
+
+def locks(s):
+    """[(id, start, end, days, enabled)] recurring focus locks."""
+    return [tuple(int(x) for x in line.split("\t")) for line in s.get("locks", []) if line.count("\t") >= 4]
+
+
+def pools(s):
+    """[(name, budget, apps, remaining)] emergency budget pools."""
+    out = []
+    for line in s.get("pools", []):
+        parts = line.split("\t")
+        if len(parts) < 4:
+            continue
+        out.append((parts[0], int(parts[1]), tuple(p for p in parts[2].split(",") if p), int(parts[3])))
+    return out
+
+
+def next_window_id(app):
+    return max((w[0] for w in windows(app.state)), default=0) + 1
+
+
+def next_lock_id(app):
+    return max((w[0] for w in locks(app.state)), default=0) + 1
 
 
 def apps(s):
@@ -87,7 +120,8 @@ class Lanes(Widget):
                 Color(*self.t["raised"])
                 RoundedRectangle(pos=(self.x, y), size=(self.width, dp(12)), radius=[dp(6)])
                 Color(*self.t["accent"])
-                for _, start, end, mask, on in self.wins:
+                for w in self.wins:
+                    _, start, end, mask, on = w[:5]
                     spans = [(day, start, end if end > start else 1440)]
                     if end < start:
                         spans.append(((day - 1) % 7, 0, end))
@@ -108,7 +142,8 @@ def pending(app, page):
         name = apps(app.state).get(what, (what,))[0]
         label = {"app": f"Unprotect {name}", "window": "Window change", "ENABLE": "Turn protection off",
                  "BUDGET": "Raise budget", "RESET": "Change reset time", "WAIT": "Shorter wait",
-                 "limit": f"Raise or remove daily limit for {name}"}[kind]
+                 "limit": f"Raise or remove daily limit for {name}", "lock": "Focus lock schedule change",
+                 "pool": f"Budget pool change for {name}", "COOLDOWN": "Shorter cooldown"}.get(kind, kind)
         card = c.Card(app.t, "raised")
         note = c.text(app.t, "", color="warning")
         card.add_widget(c.text(app.t, f"{label} takes effect {at}", color="warning"))
@@ -160,28 +195,46 @@ def home(app, page):
                                "caption", "muted"))
         page.add_widget(card)
     page.add_widget(c.Ring(t, s["remaining"], s["budget"]))
+    pool_list = pools(s)
+    if pool_list:
+        card = c.Card(t, "raised")
+        card.add_widget(c.text(t, "Budget pools", "caption", "muted"))
+        for name, total_min, members, left in pool_list:
+            card.add_widget(c.text(t, f"{name}: {left} min left of {total_min}"))
+        page.add_widget(card)
 
+    known = apps(s)
     card = c.Card(t)
     big = c.text(t, "", "timer", bold=True)
-    if s["restrictEnd"]:
-        card.add_widget(c.text(t, "Focus lock, unlocks in", color="warning", bold=True))
-        card.add_widget(big)
-        app.watch(big, until(app, "restrictEnd", ""))
+    if s["restrictEnd"] or s.get("lockForever"):
+        title = "Scheduled focus lock" if s.get("lockScheduled") else "Focus lock"
+        card.add_widget(c.text(t, title if s.get("lockForever") else title + ", unlocks in",
+                               color="warning", bold=True))
+        if s.get("lockForever"):
+            card.add_widget(c.text(t, "On until you turn it off.", "caption", "muted"))
+        else:
+            card.add_widget(big)
+            app.watch(big, until(app, "restrictEnd", ""))
         card.add_widget(c.text(t, "Protected apps are blocked, whatever your windows say.", "caption", "muted"))
     elif s["closes"]:
-        card.add_widget(c.text(t, "Open now, closes in", color="success", bold=True))
+        closes_name = known.get(s.get("closesApp", ""), ("",))[0]
+        card.add_widget(c.text(t, f"{closes_name} open, closes in" if closes_name else "Open now, closes in",
+                               color="success", bold=True))
         card.add_widget(big)
         app.watch(big, until(app, "closesEpoch", ""))
         card.add_widget(c.text(t, f"At {s['closes']}", "caption", "muted"))
     else:
-        card.add_widget(c.text(t, "Next window opens in", color="muted"))
+        next_name = known.get(s.get("nextApp", ""), ("",))[0]
+        card.add_widget(c.text(t, f"Next: {next_name} opens in" if next_name else "Next window opens in",
+                               color="muted"))
         if s["nextEpoch"]:
             card.add_widget(big)
             app.watch(big, until(app, "nextEpoch", ""))
             card.add_widget(c.text(t, f"At {s['next']}", "caption", "muted"))
         else:
             card.add_widget(c.text(t, "None set", "section", bold=True))
-    card.add_widget(Lanes(t, windows(s), [date.fromisoformat(s["today"]).weekday()], s["nowMinute"]))
+    card.add_widget(Lanes(t, [w for w in windows(s) if not w[5]],
+                          [date.fromisoformat(s["today"]).weekday()], s["nowMinute"]))
     card.add_widget(c.text(t, f"Today, midnight to midnight. Apps protected: {len(s['selected'])}.",
                            "caption", "muted"))
     page.add_widget(card)
@@ -193,6 +246,15 @@ def home(app, page):
         card.add_widget(left)
         app.watch(left, until(app, "sessionEnd", ""))
         card.add_widget(c.text(t, "left, then the app is blocked again.", "caption", "muted"))
+        page.add_widget(card)
+
+    if s.get("cooldownEnd", 0) and s["cooldownEnd"] > app.now_epoch():
+        card = c.Card(t, "raised")
+        card.add_widget(c.text(t, "Emergency access cooling down", color="warning", bold=True))
+        left = c.text(t, "", "title", bold=True)
+        card.add_widget(left)
+        app.watch(left, until(app, "cooldownEnd", ""))
+        card.add_widget(c.text(t, "Emergency access returns when this reaches zero.", "caption", "muted"))
         page.add_widget(card)
 
     if s["selected"]:
@@ -301,6 +363,8 @@ def limit_sheet(app, package):
     if cap is not None:
         lower.add_widget(c.button(t, "Remove daily limit", "text", lambda: (
             view.dismiss(), app.change("REMOVE_LIMIT", app=package))))
+    lower.add_widget(c.button(t, "Add an access window for this app", "secondary", lambda: (
+        view.dismiss(), editor(app, next_window_id(app), 1080, 1140, 31, 1, (package,)))))
     lower.add_widget(c.button(t, "Close", "text", view.dismiss))
     view.open(animation=app.motion())
     return view
@@ -425,10 +489,14 @@ def wheel_column(t, title, wheels, tone="muted"):
     return column
 
 
-def editor(app, ident, start=1080, end=1140, mask=31, on=1):
-    t, v = app.t, dict(start=start, end=end, days=mask, enabled=on)
-    view, panel = sheet(app, 680)
-    panel.add_widget(c.text(t, "Access window", "section", bold=True))
+def editor(app, ident, start=1080, end=1140, mask=31, on=1, scope=(), lock=False):
+    t, v = app.t, dict(start=start, end=end, days=mask, enabled=on, scope=tuple(scope))
+    view, panel = sheet(app, 700)
+    panel.add_widget(c.text(t, "Focus lock schedule" if lock else "Access window", "section", bold=True))
+    if lock:
+        panel.add_widget(c.text(t, "Protected apps are blocked during these hours, even inside access windows and "
+                                "while protection is off. Emergency access still works. Removing or shortening a "
+                                "lock waits 24 hours.", "caption", "muted"))
     columns = BoxLayout(spacing=dp(16), size_hint_y=None, height=ROW * SHOWN + dp(26))
     for key, title, tone in (("start", "▶ STARTS", START), ("end", "■ ENDS", END)):
         columns.add_widget(wheel_column(t, title, TimeWheels(
@@ -436,7 +504,29 @@ def editor(app, ident, start=1080, end=1140, mask=31, on=1):
         )
     panel.add_widget(columns)
     lower = scrolling(panel)
+    scope_box = c.stack()
     tail_box = c.stack()
+
+    def scope_label():
+        if not v["scope"]:
+            return "All protected apps"
+        known = apps(app.state)
+        names = [known.get(p, (p,))[0] for p in v["scope"]]
+        return ", ".join(names[:3]) + (f" +{len(names) - 3}" if len(names) > 3 else "")
+
+    def scope_fill():
+        scope_box.clear_widgets()
+        if lock:
+            return
+        group = c.Card(t)
+        group.add_widget(c.text(t, "Applies to", color="muted"))
+        group.add_widget(c.text(t, scope_label(), bold=True))
+        group.add_widget(c.text(t, "Apps with their own windows ignore the shared ones.", "caption", "muted"))
+        group.add_widget(row(
+            c.button(t, "All protected apps", "secondary", lambda: (v.__setitem__("scope", ()), scope_fill())),
+            c.button(t, "Choose apps", "secondary", lambda: scope_sheet(app, v["scope"], lambda picked: (
+                v.__setitem__("scope", picked), scope_fill())))))
+        scope_box.add_widget(group)
 
     def days():
         picks = [c.button(t, d, "primary" if v["days"] & 1 << i else "secondary",
@@ -468,14 +558,65 @@ def editor(app, ident, start=1080, end=1140, mask=31, on=1):
                                 f"[color={hexcolor(t[END])}]Ends {hhmm(v['end'])}[/color]{crossing}",
                              "caption", "muted", True, align="center", markup=True)
             tail_box.add_widget(summary)
-            tail_box.add_widget(c.button(t, "Save window", on_press=lambda: (
-                view.dismiss(), app.change("WINDOW", value=ident, **v))))
+            if lock:
+                tail_box.add_widget(c.button(t, "Save focus lock", on_press=lambda: (
+                    view.dismiss(), app.change("LOCK", value=ident, start=v["start"], end=v["end"],
+                                               days=v["days"], enabled=v["enabled"]))))
+            else:
+                tail_box.add_widget(c.button(t, "Save window", on_press=lambda: (
+                    view.dismiss(), app.change("WINDOW", value=ident, start=v["start"], end=v["end"],
+                                               days=v["days"], enabled=v["enabled"], apps=",".join(v["scope"])))))
         tail_box.add_widget(c.button(t, "Close", "text", view.dismiss))
 
+    lower.add_widget(scope_box)
     lower.add_widget(days_box)
     lower.add_widget(tail_box)
+    scope_fill()
     days_box_fill()
     view.open(animation=app.motion())
+    return view
+
+
+def scope_sheet(app, current, done):
+    """Pick the apps a window applies to. Calls done(tuple_of_packages)."""
+    t = app.t
+    chosen = set(current)
+    known = apps(app.state)
+    view, panel = sheet(app, 700)
+    panel.add_widget(c.text(t, "Apps this window applies to", "section", bold=True))
+    listing = c.stack()
+    count = c.text(t, "", "caption", "muted")
+    shown = dict(rows=30)
+
+    def fill(_query=""):
+        listing.clear_widgets()
+        query = search.input.text.strip().lower()
+        found = sorted((p for p in known if query in known[p][0].lower() or query in p.lower()),
+                       key=lambda p: (p not in chosen, known[p][0].lower()))
+        for p in found[:shown["rows"]]:
+            line = c.app_row(t, known[p][0], p, p in chosen)
+            line.children[0].changed = lambda on, p=p: (
+                (chosen.add if on else chosen.discard)(p), setattr(count, "text", f"{len(chosen)} selected"))
+            listing.add_widget(line)
+        if len(found) > shown["rows"]:
+            listing.add_widget(c.button(t, "Show more", "text", lambda: (
+                shown.update(rows=shown["rows"] + 30), fill())))
+        count.text = f"{len(chosen)} selected"
+
+    search = c.SearchBox(t, "", fill)
+    panel.add_widget(search)
+    panel.add_widget(count)
+    lower = scrolling(panel)
+    lower.add_widget(listing)
+    groups = json.loads(app.state.get("groupsJson", "{}"))
+    for name, members in sorted(groups.items()):
+        lower.add_widget(c.button(t, f"Add group: {name}", "secondary", lambda m=members: (
+            chosen.update(m), fill())))
+    lower.add_widget(c.button(t, "Use these apps", on_press=lambda: (view.dismiss(), done(tuple(sorted(chosen))))))
+    lower.add_widget(c.button(t, "Close", "text", view.dismiss))
+    fill()
+    view.open(animation=app.motion())
+    return view
 
 
 def time_sheet(app, title, minutes, save, note=""):
@@ -534,30 +675,153 @@ def restrict_sheet(app):
 
 
 def schedule(app, page):
-    t, wins = app.t, windows(app.state)
+    t, wins, lks, known = app.t, windows(app.state), locks(app.state), apps(app.state)
+    shared = [w for w in wins if not w[5]]
     week = c.Card(t)
-    week.add_widget(c.text(t, "Your week, Monday to Sunday", color="muted"))
-    week.add_widget(Lanes(t, wins, range(7)))
+    week.add_widget(c.text(t, "Your week, Monday to Sunday (shared windows)", color="muted"))
+    week.add_widget(Lanes(t, shared, range(7)))
     page.add_widget(week)
-    for ident, start, end, mask, on in wins:
+    for ident, start, end, mask, on, scope in wins:
         card = c.schedule_card(t, f"{hhmm(start)} to {hhmm(end)}" + ("" if on else " (off)"),
                                [i for i in range(7) if mask & 1 << i])
+        label = "All protected apps" if not scope else ", ".join(known.get(p, (p,))[0] for p in scope)
+        card.add_widget(c.text(t, f"Applies to: {label}", "caption", "muted"))
         card.add_widget(row(
-            c.button(t, "Edit", "secondary", lambda w=(ident, start, end, mask, on): editor(app, *w)),
+            c.button(t, "Edit", "secondary", lambda w=(ident, start, end, mask, on, scope): editor(app, *w)),
             c.button(t, "Remove", "text", lambda i=ident: app.change("REMOVE_WINDOW", value=i))))
         page.add_widget(card)
     if not wins:
         page.add_widget(c.state_card(t, "No windows yet", "Protected apps stay blocked until you add one."))
-    new = max((w[0] for w in wins), default=0) + 1
-    page.add_widget(c.button(t, "Add window", on_press=lambda: editor(app, new)))
+    page.add_widget(c.button(t, "Add window", on_press=lambda: editor(app, next_window_id(app))))
+    page.add_widget(c.text(t, "Focus lock schedule", "section", bold=True))
+    page.add_widget(c.text(t, "Block every protected app on a repeating schedule, like every night 22:00 to 07:00. "
+                            "Emergency access still works. Removing or shortening a lock waits 24 hours.",
+                            "caption", "muted"))
+    for ident, start, end, mask, on in lks:
+        card = c.schedule_card(t, f"{hhmm(start)} to {hhmm(end)}" + ("" if on else " (off)"),
+                               [i for i in range(7) if mask & 1 << i])
+        card.add_widget(row(
+            c.button(t, "Edit", "secondary", lambda w=(ident, start, end, mask, on): editor(app, *w, lock=True)),
+            c.button(t, "Remove", "text", lambda i=ident: app.change("REMOVE_LOCK", value=i))))
+        page.add_widget(card)
+    if not lks:
+        page.add_widget(c.state_card(t, "No scheduled locks",
+                                     "Add one to block every protected app on a repeating schedule."))
+    page.add_widget(c.button(t, "Add focus lock", "secondary",
+                             on_press=lambda: editor(app, next_lock_id(app), 1320, 420, 127, 1, lock=True)))
 
 
 def budget(app, page):
-    s = app.state
+    s, t = app.state, app.t
     page.add_widget(stepper(app, "Daily emergency budget", s["budget"], f"{s['budget']} min", 5, 0, 1440,
                             lambda v: app.change("BUDGET", value=v)))
-    page.add_widget(c.text(app.t, "First emergency wait. Each use in a day raises it.", color="muted"))
+    page.add_widget(c.button(t, "Budget pools", "secondary", lambda: pools_sheet(app)))
+    page.add_widget(c.text(t, "First emergency wait. Each use in a day raises it.", color="muted"))
     page.add_widget(chips(app, WAITS, s["level"], lambda i: app.change("WAIT", value=i)))
+    cd = s.get("cooldown", 5)
+    page.add_widget(stepper(app, "Cooldown after an emergency session", cd, f"{cd} min" if cd else "Off", 5, 0, 60,
+                            lambda v: app.change("COOLDOWN", value=v)))
+    page.add_widget(c.text(t, "After an emergency session ends, emergency access is unavailable for this long. "
+                             "0 turns it off. After the trial, a shorter cooldown waits 24 hours.", "caption", "muted"))
+
+
+def pools_sheet(app):
+    t = app.t
+    view, panel = sheet(app, 640)
+    panel.add_widget(c.text(t, "Budget pools", "section", bold=True))
+    lower = scrolling(panel)
+    lower.add_widget(c.text(t, "Give a group of apps its own daily emergency budget. Apps not in a pool share the "
+                            "global budget. Raising any app's allowance waits 24 hours; lowering it applies immediately.",
+                            "caption", "muted"))
+    found = pools(app.state)
+    for name, budget_min, members, left in found:
+        card = c.Card(t)
+        card.add_widget(c.text(t, f"{name} · {len(members)} apps", "section", bold=True))
+        card.add_widget(c.text(t, f"{budget_min} min a day · {left} min left", color="muted"))
+        card.add_widget(c.button(t, "Edit pool", "text", lambda n=name: (view.dismiss(), pool_editor(app, n))))
+        lower.add_widget(card)
+    if not found:
+        lower.add_widget(c.text(t, "No pools yet. Try Social or Games.", color="muted"))
+    lower.add_widget(c.button(t, "Create pool", on_press=lambda: (view.dismiss(), pool_editor(app))))
+    lower.add_widget(c.button(t, "Close", "text", view.dismiss))
+    view.open(animation=app.motion())
+    return view
+
+
+def pool_editor(app, original=None):
+    t = app.t
+    existing = {name: (budget_min, members, left) for name, budget_min, members, left in pools(app.state)}
+    current = existing.get(original)
+    members = set(current[1]) if current else set()
+    known = apps(app.state)
+    for package in members:
+        known.setdefault(package, (package, ""))
+    view, panel = sheet(app, 760)
+    panel.add_widget(c.text(t, "Edit pool" if original else "Create pool", "section", bold=True))
+    name = TextInput(text=original or "", hint_text="Pool name", multiline=False, size_hint_y=None,
+                     height=dp(52), font_name=T.REGULAR, font_size="16sp", foreground_color=t["text"],
+                     background_color=t["surface"], cursor_color=t["accent"])
+    panel.add_widget(name)
+    value = dict(minutes=current[0] if current else 5)
+    budget_box = c.stack()
+
+    def update_budget(minutes):
+        value["minutes"] = minutes
+        budget_box.clear_widgets()
+        budget_box.add_widget(stepper(app, "Daily budget for this pool", minutes, f"{minutes} min", 5, 0, 1440,
+                                      update_budget))
+
+    update_budget(value["minutes"])
+    lower = scrolling(panel)
+    lower.add_widget(budget_box)
+    groups = json.loads(app.state.get("groupsJson", "{}"))
+    for gname, gmembers in sorted(groups.items()):
+        lower.add_widget(c.button(t, f"Add group: {gname}", "secondary", lambda m=gmembers: (
+            members.update(m), refresh())))
+    listing = c.stack()
+    count = c.text(t, "", "caption", "muted")
+    shown = dict(rows=30)
+
+    def refresh(_query=""):
+        listing.clear_widgets()
+        query = search.input.text.strip().lower()
+        found = sorted((package for package in known if query in known[package][0].lower() or query in package.lower()),
+                       key=lambda package: (package not in members, known[package][0].lower()))
+        for package in found[:shown["rows"]]:
+            line = c.app_row(t, known[package][0], package, package in members)
+            line.children[0].changed = lambda on, package=package: (
+                (members.add if on else members.discard)(package), setattr(count, "text", f"{len(members)} selected"))
+            listing.add_widget(line)
+        if len(found) > shown["rows"]:
+            listing.add_widget(c.button(t, "Show more", "text", lambda: (
+                shown.update(rows=shown["rows"] + 30), refresh())))
+        count.text = f"{len(members)} selected"
+
+    search = c.SearchBox(t, "", refresh)
+    panel.add_widget(search)
+    panel.add_widget(count)
+    lower.add_widget(listing)
+    message = c.text(t, "", "caption", "error")
+    panel.add_widget(message)
+
+    def save_pool():
+        title = name.text.strip()
+        if not title or len(title) > 40 or any(ord(char) < 32 for char in title):
+            message.text = "Use a pool name of 1 to 40 characters."
+        elif not members:
+            message.text = "Choose at least one app."
+        else:
+            view.dismiss()
+            app.change("POOL", app=title, value=value["minutes"], apps=",".join(sorted(members)))
+
+    panel.add_widget(c.button(t, "Save pool", on_press=save_pool))
+    if original:
+        panel.add_widget(c.button(t, "Remove pool", "text", lambda: (
+            view.dismiss(), app.change("REMOVE_POOL", app=original))))
+    panel.add_widget(c.button(t, "Close", "text", view.dismiss))
+    refresh()
+    view.open(animation=app.motion())
+    return view
 
 
 def totals(lines):
@@ -593,6 +857,7 @@ def stats(app, page):
     if not data:
         page.add_widget(c.state_card(t, "Nothing recorded yet", "Numbers appear once protected apps are used."))
         return
+    known = apps(s)
     card = c.Card(t)
     card.add_widget(c.text(t, f"{total('millis') // 60000} min", "display", bold=True))
     card.add_widget(c.text(t, "in protected apps " + ("over 7 days" if app.week else "today"), color="muted"))
@@ -600,6 +865,19 @@ def stats(app, page):
     card.add_widget(c.Bars(t, values))
     card.add_widget(c.text(t, "Last 7 days, today on the right", "caption", "muted"))
     page.add_widget(card)
+    weekly = weeks(data, s["baseline"], s["activated"], today)
+    sentence = nudge(weekly)
+    app_lines = app_nudges(s["stats"], s["selected"], s["baseline"], s["activated"], today)
+    if sentence or app_lines:
+        card = c.Card(t)
+        card.add_widget(c.text(t, "This week", "section", bold=True))
+        if sentence:
+            card.add_widget(c.text(t, sentence))
+        for package, text in app_lines:
+            card.add_widget(c.text(t, f"{known.get(package, (package,))[0]}: {text}", color="muted"))
+        card.add_widget(c.text(t, "Compared with your baseline week, or week 1 when there is no baseline.",
+                               "caption", "muted"))
+        page.add_widget(card)
     card = c.Card(t)
     for metric, name in (("opens", "Openings"), ("blocked", "Blocked attempts"), ("leave", "Chose Leave"),
                          ("requests", "Emergency requests"), ("cancelled", "Cancelled waits"),
@@ -611,16 +889,35 @@ def stats(app, page):
                 if m == "millis" and p not in s["selected"] and 0 <= (today - date.fromisoformat(d)).days < span)
     page.add_widget(c.text(t, f"{extra // 60000} min of that was in apps you have not protected.",
                            "caption", "muted"))
+    if s["activated"]:
+        free_now, free_best = emergency_free(s["stats"], today, s["activated"])
+        streaks = quiet_streaks(s["stats"], s["selected"], today, s["activated"])
+        gaps = dict(line.split("\t") for line in s.get("gaps", []))
+        card = c.Card(t)
+        card.add_widget(c.text(t, "Quiet streaks", "section", bold=True))
+        card.add_widget(c.text(t, f"Emergency-free: {free_now} day{'s' if free_now != 1 else ''} in a row · "
+                                 f"longest {free_best}"))
+        for package, cur, best in streaks:
+            name = known.get(package, (package,))[0]
+            card.add_widget(c.text(t, f"{name}: {cur} day{'s' if cur != 1 else ''} without opening · longest {best}",
+                                   color="muted"))
+        for package, seconds in sorted(gaps.items()):
+            if package in s["selected"] and int(seconds) > 0:
+                name = known.get(package, (package,))[0]
+                card.add_widget(c.text(t, f"Longest gap between {name} opens this week: {c.span(int(seconds))}",
+                                       color="muted"))
+        card.add_widget(c.text(t, "Days count from when protection started; today counts once it ends.",
+                               "caption", "muted"))
+        page.add_widget(card)
     card = c.Card(t)
     card.add_widget(c.text(t, "Daily average by week", "section", bold=True))
     if not s["baseline"].startswith("2"):
         card.add_widget(c.text(t, "No baseline, so compare with week 1.", color="muted"))
-    found = weeks(data, s["baseline"], s["activated"], today)
-    for label, minutes, opens, days in found:
+    for label, minutes, opens, days in weekly:
         short = "" if days == 7 else f" ({days} d)"
         card.add_widget(row(c.text(t, label + short), c.text(t, f"{minutes} min, {opens} opens",
                                                              align="right"), height=40))
-    if not found:
+    if not weekly:
         card.add_widget(c.text(t, "The first average appears tomorrow.", color="muted"))
     page.add_widget(card)
 
@@ -656,8 +953,8 @@ def settings(app, page):
     card.add_widget(c.Toggle(t, s.get("reminders", True), app.set_reminders))
     page.add_widget(card)
     page.add_widget(c.state_card(t, "Home-screen status widget", "Long-press your home screen, choose Widgets, "
-                                "then NoDoomScroll status. It shows the last check, its age, and the emergency "
-                                "budget at that check. Tap it to open current status."))
+                                "then NoDoomScroll status. It shows whether a window is open, time until it closes "
+                                "or opens, emergency minutes left, and today's wins. Tap it to open NoDoomScroll."))
     quotes = c.Card(t)
     top = BoxLayout(size_hint_y=None, spacing=dp(16))
     names = BoxLayout(orientation="vertical", spacing=dp(6), size_hint_y=None)

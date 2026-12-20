@@ -18,14 +18,19 @@ STATE = dict(
     apps=["com.instagram.android\tInstagram\t", "com.google.android.youtube\tYouTube\t",
           "com.android.chrome\tChrome\t"],
     browsers=["com.android.chrome"], selected=["com.instagram.android"],
-    windows=["1,720,780,31,1", "2,1080,1200,127,1"], pendingList=[f"BUDGET\tFri 14:00\t{NOW + 83000}"],
+    windows=["1\t720\t780\t31\t1\t", "2\t1080\t1200\t127\t1\tcom.instagram.android"],
+    locks=["1\t1320\t420\t127\t1"], pools=["Social\t5\tcom.instagram.android\t3"],
+    gaps=["com.instagram.android\t14400"],
+    pendingList=[f"BUDGET\tFri 14:00\t{NOW + 83000}"],
     stats=[f"2026-12-{d:02},com.instagram.android,{m},{v}" for d in range(5, 18)
            for m, v in (("millis", (30 - d) * 90000), ("opens", 6), ("blocked", 3), ("leave", 2),
                          ("requests", d % 3), ("sessions", d % 2))],
     baseline="2026-12-05T10:00:00Z", next="Thu 18:00", nextEpoch=NOW + 8400, trial="", trialEpoch=0, today="2026-12-17",
     nowEpoch=NOW, closesEpoch=0, restrictEnd=0, sessionEnd=0,
-    remaining=7, budget=10, reset=240, level=0, nowMinute=940,
-    activated="2026-12-12", closes="", enabled=True, baselineDay=0, error="", unreachable=False, notifications=True, protected=True, connected=True, faulted=False, advanced=False, on=True, stoic=True)
+    remaining=7, budget=10, reset=240, level=0, nowMinute=940, cooldown=5, cooldownEnd=0,
+    activated="2026-12-12", closes="", enabled=True, baselineDay=0, error="", unreachable=False, notifications=True,
+    protected=True, connected=True, faulted=False, advanced=False, on=True, stoic=True, lockForever=False,
+    lockScheduled=False, nextApp="", closesApp="")
 SHOTS = [(i, "Home") for i in range(8)] + [(8, n) for n in ("Home", "Apps", "Schedule", "Stats", "Settings")]
 
 

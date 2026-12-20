@@ -87,7 +87,7 @@ public class Health extends BroadcastReceiver {
                 synchronized (core) {
                     core.now();
                     core.save();
-                    if ((core.engine.settings.on() || core.engine.restrictedUntil(core.now()) != null)
+                    if ((core.engine.settings.on() || core.engine.isLocked(core.now(), java.time.ZoneId.systemDefault()))
                             && (!status.snapshot(SystemClock.elapsedRealtime(), enabled(c)).healthy()
                             || core.engine.faulted)) warn(c);
                 }

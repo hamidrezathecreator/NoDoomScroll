@@ -16,15 +16,16 @@ from . import health
 
 EMPTY = dict(
     apps=[], browsers=[], windows=[], selected=[], pendingList=[], stats=[], appLimits=[], groupsJson="{}",
-    baseline="", next="", closes="", trial="", today="1970-01-01", activated="", error="",
-    remaining=0, budget=0, reset=0, level=0, nowMinute=0, baselineDay=0,
-    nowEpoch=0, closesEpoch=0, nextEpoch=0, restrictEnd=0, sessionEnd=0, trialEpoch=0,
+    locks=[], pools=[], gaps=[],
+    baseline="", next="", closes="", trial="", today="1970-01-01", activated="", error="", nextApp="", closesApp="",
+    remaining=0, budget=0, reset=0, level=0, nowMinute=0, baselineDay=0, cooldown=5,
+    nowEpoch=0, closesEpoch=0, nextEpoch=0, restrictEnd=0, sessionEnd=0, trialEpoch=0, cooldownEnd=0,
     protected=False, connected=False, enabled=False, faulted=False, advanced=False, on=False,
     notifications=True, stoic=True, unreachable=False, healthy=False, serviceState="starting",
-    heartbeatAge=-1, healthObserved=-1, reminders=True, theme="dark")
+    heartbeatAge=-1, healthObserved=-1, reminders=True, theme="dark", lockForever=False, lockScheduled=False)
 
 # Deadlines the Home screen counts down to. When one passes, the service is asked what happens next.
-DEADLINES = ("closesEpoch", "nextEpoch", "restrictEnd", "sessionEnd", "trialEpoch")
+DEADLINES = ("closesEpoch", "nextEpoch", "restrictEnd", "sessionEnd", "trialEpoch", "cooldownEnd")
 
 
 class Shell(App):
