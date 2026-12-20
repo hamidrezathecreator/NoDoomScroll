@@ -24,7 +24,6 @@ final class Core {
     final Store store;
     final Engine engine;
     private final TrustedClock clock = new TrustedClock();
-    volatile boolean connected;
 
     private Core(Context c) {
         context = c;
@@ -37,13 +36,14 @@ final class Core {
             // Android deletes a corrupt database; that must not silently turn protection off.
             else if (!backup().isEmpty()) throw new IllegalStateException("state lost");
         } catch (Exception x) {
+            Diagnostics.record(context, DiagnosticLog.Event.STATE_LOAD_FAILED, x);
             engine.faulted = true;
-            engine.settings = new org.nodoomscroll.core.Settings(true, lastKnown(), Map.of(), 0, 0, 0);
+            engine.settings = new org.nodoomscroll.core.Settings(true, lastKnown(), Collections.emptyMap(), 0, 0, 0);
         }
     }
 
     private Set<String> backup() {
-        return context.getSharedPreferences("backup", Context.MODE_PRIVATE).getStringSet("apps", Set.of());
+        return context.getSharedPreferences("backup", Context.MODE_PRIVATE).getStringSet("apps", Collections.emptySet());
     }
 
     private Set<String> lastKnown() {
@@ -61,7 +61,7 @@ final class Core {
     }
 
     private Set<String> exempt() {
-        Set<String> out = new HashSet<>(List.of(context.getPackageName(), "com.android.systemui",
+        Set<String> out = new HashSet<>(Arrays.asList(context.getPackageName(), "com.android.systemui",
                 "com.android.settings"));
         var home = context.getPackageManager().resolveActivity(
                 new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0);
@@ -94,9 +94,15 @@ final class Core {
     void save() {
         // Never overwrite damaged state with defaults.
         if (engine.faulted) return;
-        store.save(Codec.save(engine, clock), engine.settings.apps());
+        try {
+            store.save(Codec.save(engine, clock), engine.settings.apps());
+        } catch (RuntimeException failure) {
+            Diagnostics.record(context, DiagnosticLog.Event.STATE_SAVE_FAILED, failure);
+            throw failure;
+        }
         context.getSharedPreferences("backup", Context.MODE_PRIVATE).edit()
-                .putStringSet("apps", engine.settings.on() ? engine.settings.apps() : Set.of()).apply();
+                .putStringSet("apps", engine.settings.on() || engine.restrictedUntil(now()) != null
+                        ? engine.settings.apps() : Collections.emptySet()).apply();
     }
 
     int blockedToday(String app) {
@@ -105,8 +111,13 @@ final class Core {
 
     void count(String app, String metric, long add) {
         String day = now().atZone(ZoneId.systemDefault()).toLocalDate().toString();
-        store.count(day, app, metric, add);
-        if (!day.equals(pruned)) store.prune(day);
+        try {
+            store.count(day, app, metric, add);
+            if (!day.equals(pruned)) store.prune(day);
+        } catch (RuntimeException failure) {
+            Diagnostics.record(context, DiagnosticLog.Event.STATS_FAILED, failure);
+            throw failure;
+        }
         pruned = day;
     }
 }

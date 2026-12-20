@@ -22,6 +22,62 @@ and the builder ran none of it on a phone. Phase 4 changes are newer than that a
 
 Devices: Android 10, 13, 15, 16, 17, Samsung, Xiaomi: none recorded.
 
+## Reliability regression checks (20 Dec 2026)
+- `python tools/verify.py`: 68 engine checks, 360 reliability checks (including corrupt/truncated state,
+  atomic reload, session replacement, heartbeat expiry, bounded diagnostics), request/recovery tests,
+  health labels, 58 limit/group/reminder checks, widget registration/palette checks, and the existing
+  comparison/contrast/build-hook checks. All 95 theme contrast pairs pass.
+- `python tests/ui_smoke_test.py` with Kivy 2.3.1: real widgets for all setup steps, app tabs, and feature
+  sheets in all five themes, recovery/diagnostic controls, saving/failure feedback, and unverified health states.
+  Repeat with `KIVY_METRICS_FONTSCALE=1.3`; on headless Linux use `xvfb-run -a`.
+- All Java sources compile locally with `--release 17` against Google's Android API 35 SDK; engine: 68/68.
+- AAPT2 34 compiles all resources and links the injected manifest against Android API 35, including
+  the widget layout, IDs, provider metadata, and receiver. Launcher behavior still needs a device.
+- Android compatibility lint is configured for the API 29 minimum. Run `python tools/lint_android.py`
+  after `buildozer android debug`; CI runs this and publishes lint reports. Not run locally without a generated APK project.
+- On Android 10/11, enable the service, change a setting, then restart the app and service to exercise
+  collection initialization and saved-state loading.
+- On the affected phone, cold-start the app and rapidly switch protected apps while the app list loads.
+  Check the overlay's Leave and emergency buttons, countdown, split screen, PiP, service off/on, and reboot.
+- Kill only the enforcement process on a debug installation, return to the UI, and confirm it stays
+  responsive and recovers when the service reconnects. Confirm failed app-list loads retry as well.
+- No APK build, device run, or ANR/crash log from the affected phone was available for these fixes.
+
+## Repeatable release matrix
+Record the commit, app version, APK/signing identity, date, phone model, Android version, result,
+and diagnostic report for each run. Desktop and portable checks do not complete these device gates.
+Use one unimportant protected app first. Keep a previous signed APK for update testing.
+
+| Scenario | Expected result | Device result |
+|---|---|---|
+| Enable service, then open Home | Starts unverified; Protected appears only after a successful check | Not run |
+| Disable service | Protected disappears immediately after disconnection or the next health poll | Not run |
+| Stall checks on a debug build | Health is stale after 10 seconds; UI remains responsive; refresh and diagnostics still work | Not run |
+| Hold the engine lock during a health broadcast | Broadcast completes within its eight-second deadline; background work is bounded | Not run |
+| Recover checks or rebind | Health returns only after a new successful check; old cleanup cannot invalidate the new session | Not run |
+| Repeated enable/disable | No duplicate ticker, retained overlay, or stale emergency buttons | Not run |
+| Overlay/PiP attachment failure in debugger | Home fallback is attempted, health fails, error type appears in diagnostics, next attachment can retry | Not run |
+| Leave while storage writes fail | Home action still works; statistics failure cannot trap the user | Not run |
+| Leave after emergency duration choices appear | Pending emergency request is cancelled; detached buttons cannot grant access | Not run |
+| Save during slow/failing provider call | Saving/slow/unconfirmed feedback; changes remain ordered and are not silently replayed | Not run |
+| Terminate enforcement process, then reconnect | UI stays responsive, cached protection expires, connection and app list recover | Not run |
+| Same-key signed update and reboot | Selected apps, schedules, budgets, delayed changes, and active focus lock survive | Not run |
+| Corrupt/lost state on debug build | Last known protected apps retained; damaged settings shown; no automatic overwrite with defaults | Not run |
+| Copy diagnostics | Report contains versions, health and event/error types; no app lists, schedules, usage history or screen content | Not run |
+| Normal/large text and screen reader | Status, saving feedback, settings and emergency controls remain readable/reachable | Not run |
+| Per-app cap during window/emergency | Visible use counts, independent caps block at expiry; emergency cannot bypass the cap | Not run |
+| Cap across reset/restart | Configured reset refills allowances; ordinary restart retains saved counters; record any unsaved seconds after abrupt kill | Not run |
+| Split-screen/PiP app limits | Each visible allowed protected app accrues usage; cap blocks/cover applies; screen-off time is excluded | Not run |
+| Group create/edit/rename/delete | Membership survives restart; deleting group preserves protection; protect/unprotect all respects delays | Not run |
+| Increase/remove cap after trial | Pending change appears, survives restart, can be cancelled, applies after 24 hours | Not run |
+| Session-ending reminders | One brief reminder near each deadline; Settings toggle disables reminders without extending access | Not run |
+| Add/resize/tap status widget | Last-check age and budget snapshot remain readable; tap opens app; disconnect/reboot never implies live protection | Not run |
+| All five themes | App, block screen, emergency sheet, and widget match; selection survives restart; controls work at 1.3x text | Not run |
+| 100 launches and a week of use | At least 95 blocked within 500 ms; no ANRs/crashes; record battery comparison with protection off/on | Not run |
+
+Run the matrix on API 29 and representative recent Android releases/manufacturers. Record failures and
+limitations instead of marking a device supported based only on compilation.
+
 ## Cannot be prevented
 Disabling the service, force stop (also removes the hourly warning), clearing data, uninstalling,
 safe mode, another device, websites. A clock moved forward around an offline reboot. Manufacturer

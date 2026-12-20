@@ -1,0 +1,131 @@
+package org.nodoomscroll.core;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import org.nodoomscroll.core.DiagnosticLog.Event;
+
+public final class ReliabilityTest {
+    private static int checks;
+
+    private static void check(String name, boolean condition) {
+        checks++;
+        if (!condition) throw new AssertionError(name);
+    }
+
+    private static void status() {
+        ServiceStatus status = new ServiceStatus();
+        check("disabled is not healthy", !status.snapshot(0, false).healthy());
+        check("enabled is not connected", status.snapshot(0, true).state().equals("disconnected"));
+        long first = status.connect(0);
+        check("connection needs a successful check", !status.snapshot(0, true).healthy());
+        check("startup can stall", status.snapshot(10_001, true).state().equals("stalled"));
+        check("first success is a recovery", status.succeeded(first, 10_001));
+        check("successful check is healthy", status.snapshot(10_001, true).healthy());
+        check("heartbeat expires", !status.snapshot(20_002, true).healthy());
+        check("stale success recovers", status.succeeded(first, 20_003));
+        status.failed(first);
+        check("failure invalidates a recent heartbeat", status.snapshot(20_004, true).state().equals("error"));
+        check("failure recovers", status.succeeded(first, 20_005));
+        check("normal heartbeat is not another recovery", !status.succeeded(first, 20_006));
+        check("disabled overrides successful heartbeat", !status.snapshot(20_006, false).healthy());
+        long second = status.connect(20_007);
+        check("new session starts unverified", !status.snapshot(20_007, true).healthy());
+        check("old cleanup cannot disconnect new session", !status.disconnect(first));
+        check("old success cannot revive a session", !status.succeeded(first, 20_008));
+        status.failed(first);
+        check("old failure cannot damage new session", status.snapshot(20_008, true).state().equals("starting"));
+        status.succeeded(second, 20_009);
+        check("new session succeeds", status.snapshot(20_009, true).healthy());
+        check("disconnect invalidates heartbeat immediately", status.disconnect(second)
+                && !status.snapshot(20_010, true).healthy());
+        check("late check cannot reconnect service", !status.succeeded(second, 20_011));
+    }
+
+    private static void diagnostics() {
+        DiagnosticLog log = new DiagnosticLog("broken\nnot-a-date CONNECTED -\n"
+                + "2026-12-20T00:00:00Z UNKNOWN private\n2026-12-20T00:00:00Z CONNECTED screen content");
+        check("malformed diagnostic storage is ignored", log.text().isEmpty());
+        log.record(0, Event.EVALUATION_FAILED, new IllegalStateException("secret screen text and package"));
+        check("exception messages are excluded", !log.text().contains("secret")
+                && log.text().contains("IllegalStateException"));
+        check("repeated failures coalesce", !log.record(1, Event.EVALUATION_FAILED, new IllegalStateException()));
+        for (int index = 0; index < 100; index++) {
+            log.record(index + 2, index % 2 == 0 ? Event.CONNECTED : Event.DISCONNECTED, null);
+        }
+        check("log is bounded", log.text().split("\n").length == DiagnosticLog.LIMIT);
+        check("diagnostics survive restart", new DiagnosticLog(log.text()).text().equals(log.text()));
+    }
+
+    private static void rejected(byte[] blob, Engine target, TrustedClock clock) throws Exception {
+        byte[] before = Codec.save(target, clock);
+        boolean failed = false;
+        try {
+            Codec.load(blob, target, clock);
+        } catch (IOException expected) {
+            failed = true;
+        }
+        check("invalid state is rejected", failed);
+        check("failed load is atomic", Arrays.equals(before, Codec.save(target, clock)));
+    }
+
+    private static void persistence() throws Exception {
+        Engine engine = new Engine(Collections.singleton("dialer"));
+        Instant now = Instant.parse("2026-12-20T10:00:00Z");
+        engine.request(new Settings.Change(Settings.Kind.PROTECT, "app", 0, null), now);
+        engine.request(new Settings.Change(Settings.Kind.BUDGET, null, 10, null), now);
+        engine.request(new Settings.Change(Settings.Kind.ENABLE, null, 1, null), now);
+        engine.request(new Settings.Change(Settings.Kind.APP_LIMIT, "app", 5, null), now);
+        engine.recordUsage("app", 1000, now, java.time.ZoneOffset.UTC);
+        engine.restrictFor(30, now);
+        TrustedClock clock = new TrustedClock();
+        clock.now(now.toEpochMilli(), 100, 1, false);
+        byte[] saved = Codec.save(engine, clock);
+        for (int length = 0; length < saved.length; length++) {
+            rejected(Arrays.copyOf(saved, length), engine, clock);
+        }
+        rejected(Arrays.copyOf(saved, saved.length + 1), engine, clock);
+        byte[] negativeCount = saved.clone();
+        ByteBuffer.wrap(negativeCount).putInt(5, -1);
+        rejected(negativeCount, engine, clock);
+        byte[] excessiveCount = saved.clone();
+        ByteBuffer.wrap(excessiveCount).putInt(5, 100_000);
+        rejected(excessiveCount, engine, clock);
+        Engine restored = new Engine(Collections.singleton("dialer"));
+        Codec.load(saved, restored, new TrustedClock());
+        check("settings survive reload", engine.settings.equals(restored.settings));
+        check("focus lock survives reload", engine.restrictedUntil(now).equals(restored.restrictedUntil(now)));
+        check("exemptions survive reload", restored.isExempt("dialer"));
+        check("wait starts", restored.beginWait("app", 0, now, java.time.ZoneOffset.UTC) > 0);
+        Codec.load(saved, restored, new TrustedClock());
+        check("reload cancels in-memory waits", restored.waitApp == null);
+        byte[] initial = Codec.save(new Engine(Collections.emptySet()), new TrustedClock());
+        byte[] versionTwo = Arrays.copyOf(initial, initial.length - 8);
+        ByteBuffer.wrap(versionTwo).putInt(0, 2);
+        Codec.load(versionTwo, restored, new TrustedClock());
+        check("version two remains readable", restored.settings.limits().isEmpty() && restored.appMillis.isEmpty());
+        byte[] legacy = Arrays.copyOf(versionTwo, versionTwo.length - 1);
+        ByteBuffer.wrap(legacy).putInt(0, 1);
+        Codec.load(legacy, restored, new TrustedClock());
+        check("version one remains readable", !restored.settings.on() && restored.restrictUntil == null);
+        byte[] invalidBudget = initial.clone();
+        ByteBuffer.wrap(invalidBudget).putInt(13, 1441);
+        rejected(invalidBudget, restored, new TrustedClock());
+        HashSet<String> apps = new HashSet<>();
+        apps.add("app");
+        Settings settings = new Settings(true, apps, new HashMap<>(), 0, 0, 0);
+        apps.clear();
+        check("settings own their collections", settings.apps().contains("app"));
+    }
+
+    public static void main(String[] args) throws Exception {
+        status();
+        diagnostics();
+        persistence();
+        System.out.println("Reliability: " + checks + " checks passed");
+    }
+}

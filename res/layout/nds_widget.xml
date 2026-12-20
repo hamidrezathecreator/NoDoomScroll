@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/nds_widget_root"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:padding="16dp" android:gravity="center_vertical"
+    android:background="#181A20">
+    <TextView android:id="@+id/nds_widget_status" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:text="Protection needs checking"
+        android:textSize="18sp" android:textStyle="bold" android:textColor="#F4F5F7" />
+    <TextView android:id="@+id/nds_widget_detail" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:textSize="13sp" android:textColor="#F4F5F7" />
+    <Chronometer android:id="@+id/nds_widget_age" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:textSize="13sp" android:textColor="#F4F5F7" />
+    <TextView android:id="@+id/nds_widget_open" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:text="Tap to check current status"
+        android:paddingTop="8dp" android:textSize="13sp" android:textColor="#F4F5F7" />
+</LinearLayout>

@@ -3,20 +3,43 @@
 Android app blocker: Java enforcement, Python/Kivy screens. Specification in SPEC.md, rule tests in RULES.md.
 
 ## State
-Checked in a Linux sandbox (17 Dec 2026), not on a phone:
-- Engine tests pass (68 checks), `tests/compare_test.py` (6), `tests/contrast_test.py` (38 text/background pairs
-  at 4.5:1 or better in both themes), `tests/hook_test.py` (8).
-- All Java compiles with `javac --release 17` against an API 36 `android.jar` (a community build of the AOSP
-  stubs, not Google's SDK; the Gradle build is the authoritative check).
-- Kivy screens render headless with sample data (`python3 gallery.py`, `EXTRA=1` for more states), also at
-  1.3x font scale (`KIVY_METRICS_FONTSCALE=1.3`).
+Checked on Windows (20 Dec 2026), not on a phone:
+- 68 engine checks, 360 reliability checks, and 58 feature checks pass, covering limits, groups, reminders,
+  heartbeat/session transitions, diagnostics,
+  atomic state loading, every truncated prefix of a saved state, and legacy state compatibility.
+- Background request/recovery and health-label tests pass, along with comparison, contrast, and build-hook checks.
+- All Java compiles with `javac --release 17` against Google's locally installed Android API 35 SDK.
+- Real Kivy UI smoke tests render setup, app tabs, and feature sheets in all five themes, at normal and 1.3x font scale.
+- Widget resources and the patched manifest compile and link with Android's AAPT2.
 
 Round 2 changes (wheels, focus lock, countdowns, quotes, async app list) and round 3 (Stoic quotes with a Settings toggle, block-screen spacing) are described in CHANGES.md.
 
-Not checked: no APK built, nothing run on a device or emulator. The block screen, its failure path, the
-Bridge and every Android API call are unexecuted. `hook.py` raises Gradle's Java level to 17 because the code
-uses records; whether p4a's template needed that is unconfirmed until a first build. Open: 200-app scrolling.
+Not checked locally: no APK built, nothing run on a device or emulator. Android service/overlay behavior
+and compatibility lint on the generated Gradle project still need the Android build and phone checks.
+CI runs portable and UI checks before building the APK, then runs Android API compatibility lint.
 See TESTING.md and CHANGES.md.
+
+## Daily features
+- **Per-app limits:** Apps > protect an app > Daily limit. Choose 0–1440 minutes, or remove the cap.
+  Visible use counts during scheduled and emergency access, including visible split-screen/PiP apps.
+  Limits share the emergency budget's reset time. Zero blocks all access; missing limits are unlimited.
+  After the trial, increasing/removing a cap waits 24 hours; lowering it applies immediately.
+- **App groups:** Apps > Manage app groups. Create, rename, edit, or delete Social/Video/Games groups,
+  and protect/unprotect members together. Each member keeps its own cap; groups do not share a budget.
+  Unprotecting follows the existing delay. Removing a group does not unprotect its members.
+- **Session-ending reminders:** Settings toggle. A brief on-screen reminder appears in the last minute
+  before a window, emergency session, or app allowance ends. Reminders do not extend access.
+- **Status widget:** Long-press the home screen > Widgets > NoDoomScroll status. Shows the last protection
+  check, a running check-age timer, and emergency minutes at that check. Tap to open current status.
+  It refreshes during service checks; an old check is a snapshot, not a guarantee of current protection.
+- **Themes:** Settings > Dark, Light, Forest, Ocean, or AMOLED. Saved across launches and applied to
+  the app, native block screen, and widget. All five palettes pass the text contrast checks.
+
+Limits are sampled while enforcement is running and saved every five seconds during visible use,
+at the cap, and when the screen turns off or the service disconnects. An abrupt process kill can lose
+the last unsaved samples; time while the service is stopped is not counted. Existing version 1/2
+state is migrated on load. Older app versions cannot read the new version 3 state; do not downgrade
+an installation with active settings.
 
 ## Build
 See BUILD.md (GitHub Actions needs no installs). On Linux or WSL with JDK 17:
@@ -25,9 +48,36 @@ See BUILD.md (GitHub Actions needs no installs). On Linux or WSL with JDK 17:
     buildozer android debug
 
 ## Tests
-    javac -d out java/org/nodoomscroll/core/*.java tests/EngineTest.java
-    java -cp out org.nodoomscroll.core.EngineTest
-    python3 tests/compare_test.py && python3 tests/contrast_test.py && python3 tests/hook_test.py
+    python3 tools/verify.py
+
+JDK 17+ is required; set JAVA_HOME or pass `--java-home`. To also compile all Android sources:
+
+    python3 tools/verify.py --android-jar /path/to/sdk/platforms/android-36/android.jar
+
+With Kivy 2.3.1 installed (`xvfb-run -a` before Python on a headless Linux machine):
+
+    python3 tests/ui_smoke_test.py
+
+## Reliability fixes (20 Dec 2026)
+Enforcement and health checks now run outside Android's main thread. App enumeration and icon loading no
+longer hold the engine lock. UI requests run in order on a background thread, with retries after a service
+connection failure. Health polling and diagnostic export have separate workers so a slow settings request
+cannot block them. Collection factories requiring API 30/31 were replaced for the API 29 minimum.
+
+Protection is verified only after a successful enforcement check, expiring after 10 seconds without a
+fresh check. Service disconnects and failed checks invalidate health. Session tokens prevent old cleanup
+from disconnecting a newer binding. Failed state loads leave existing engine/clock data untouched.
+
+Settings includes refresh and diagnostic-copy actions. Reports contain a maximum of 64 local service
+events, device/app versions, and error types; they exclude screen content, app lists, schedules, and usage
+history. Saving/loading feedback distinguishes pending changes from unconfirmed failures. Slow changes
+are kept in order and never automatically replayed. See PRIVACY.md and TESTING.md.
+
+Rebuild and install the updated APK over the existing installation using the same signing key. Turn
+NoDoomScroll off and back on in Android Accessibility settings to reconnect the updated service.
+Keep app data so schedules and budgets survive. If Android still reports a broken service, capture
+the report from Settings > Copy diagnostic report and the exact warning. If the app cannot open, use
+`adb logcat -b crash -d` and include the phone model and Android version.
 
 After `buildozer android release`:
     python3 tools/check_16kb.py bin/*.apk

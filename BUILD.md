@@ -10,7 +10,8 @@ You do not need Android Studio. Pick one route.
 3. Open the **Actions** tab, choose **build**, press **Run workflow**. The first run takes 30 to 60 minutes
    (it downloads the Android SDK and NDK); later runs are faster.
 4. When it turns green, open the run and download the artifact **nodoomscroll**. It holds the debug APK.
-   The same run first executes all tests; if a test fails the build stops and says which.
+   The run first executes rule/recovery and real Kivy UI tests (including large text), then builds the APK
+   and runs Android compatibility lint. The artifact also includes lint reports.
 5. Copy the APK to your phone and install it (allow "Install unknown apps" for your file manager).
 
 Signed release builds are optional: add the secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`,
@@ -22,7 +23,10 @@ Signed release builds are optional: add the secrets `KEYSTORE_BASE64`, `KEYSTORE
     pip install buildozer==1.6.0 cython setuptools
     python3 tools/patch_buildozer.py   # buildozer 1.6.0 picks an uninstallable pre-release build-tools
     buildozer android debug
+    python3 tools/lint_android.py
 The APK appears in `bin/`. Run the tests first (see README.md, "Tests").
+Compatibility lint fails unsupported API calls for the API 29 minimum. Reports are copied to
+`reports/android-lint/`, including when lint fails. The helper expects Bash and the generated Buildozer project.
 
 ## After installing on the phone
 1. Open the app and follow setup. Choose one unimportant app to protect first.

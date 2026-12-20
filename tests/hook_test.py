@@ -17,5 +17,8 @@ try:
 except RuntimeError:
     pass
 assert "VERSION_17" in hook.patch_gradle("sourceCompatibility JavaVersion.VERSION_1_8")
-assert hook.patch_gradle("JavaVersion.VERSION_21") == "JavaVersion.VERSION_21"
-print("hook: 8 checks passed")
+assert "JavaVersion.VERSION_21" in hook.patch_gradle("JavaVersion.VERSION_21")
+gradle = hook.patch_gradle("sourceCompatibility JavaVersion.VERSION_1_8")
+assert "abortOnError true" in gradle and "'NewApi', 'InlinedApi'" in gradle
+assert hook.patch_gradle(gradle) == gradle
+print("hook: 10 checks passed")

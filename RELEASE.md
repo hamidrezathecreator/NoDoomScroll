@@ -5,9 +5,18 @@
    `keytool -genkeypair -keystore release.keystore -alias nds -keyalg RSA -keysize 4096 -validity 10000`
 2. Add GitHub secrets KEYSTORE_BASE64 (`base64 -w0 release.keystore`), KEYSTORE_PASSWORD,
    KEY_ALIAS, KEY_PASSWORD. Never commit the key.
-3. Run the workflow. Confirm the 16 KB step passes and the merged manifest has no INTERNET permission.
+3. Run the workflow. Confirm portable/UI checks, Android compatibility lint, and the 16 KB check pass;
+   confirm the merged manifest has no INTERNET permission. Save the APK/AAB and lint reports.
 4. Set `version` in buildozer.spec for every upload.
 5. Run TESTING.md on the signed build.
+
+## Reliability gate
+- Record the commit, app version, artifact, signing identity, test date, device model, and Android version.
+- Complete the release matrix in TESTING.md on the oldest supported Android version and representative
+  recent devices, including Samsung/Xiaomi when those are supported deployment targets.
+- Verify update-in-place from the previous signed version without clearing app data.
+- Verify all health states and diagnostic copy. Confirm reports omit app lists, schedules, and usage history.
+- Do not treat portable tests or desktop renders as evidence that Android enforcement passed.
 
 ## Google Play
 - Check the current target API requirement in Play Console (spec: 36).

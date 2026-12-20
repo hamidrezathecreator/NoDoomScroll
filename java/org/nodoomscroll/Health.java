@@ -2,16 +2,32 @@ package org.nodoomscroll;
 
 import android.app.*;
 import android.content.*;
+import android.os.SystemClock;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
 import android.provider.Settings.Secure;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.nodoomscroll.core.ServiceStatus;
+import org.nodoomscroll.core.DiagnosticLog.Event;
 
 /** Health checks, plus the boot and update receiver. */
 public class Health extends BroadcastReceiver {
+    static final ServiceStatus status = new ServiceStatus();
+    private static final ThreadPoolExecutor checks = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(1), task -> new Thread(task, "NoDoomScroll-health"));
+
     static boolean enabled(Context c) {
         String on = Secure.getString(c.getContentResolver(), Secure.ENABLED_ACCESSIBILITY_SERVICES);
-        return on != null && on.contains(c.getPackageName() + "/");
+        if (on == null) return false;
+        ComponentName expected = new ComponentName(c, BlockerService.class);
+        for (String item : on.split(":")) {
+            if (expected.equals(ComponentName.unflattenFromString(item))) return true;
+        }
+        return false;
     }
 
     private static final String CHECK = "org.nodoomscroll.CHECK";
@@ -56,18 +72,39 @@ public class Health extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context c, Intent intent) {
-        Core core = Core.get(c);
-        synchronized (core) {
-            core.now(); // reconcile clock and time zone
-            core.save();
-        }
-        schedule(c);
-        PendingResult result = goAsync(); // give the system a moment to bind the service
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            synchronized (core) {
-                if (core.engine.settings.on() && (!enabled(c) || !core.connected || core.engine.faulted)) warn(c);
+        PendingResult result = goAsync();
+        Handler deadline = new Handler(Looper.getMainLooper());
+        AtomicBoolean finished = new AtomicBoolean();
+        Runnable finish = () -> {
+            if (finished.compareAndSet(false, true)) result.finish();
+        };
+        deadline.postDelayed(finish, 8000);
+        Runnable check = () -> {
+            if (finished.get()) return;
+            try {
+                schedule(c);
+                Core core = Core.get(c);
+                synchronized (core) {
+                    core.now();
+                    core.save();
+                    if ((core.engine.settings.on() || core.engine.restrictedUntil(core.now()) != null)
+                            && (!status.snapshot(SystemClock.elapsedRealtime(), enabled(c)).healthy()
+                            || core.engine.faulted)) warn(c);
+                }
+            } catch (RuntimeException failure) {
+                Diagnostics.record(c, Event.HEALTH_FAILED, failure);
+                android.util.Log.e("NoDoomScroll", "health check failed", failure);
+            } finally {
+                deadline.removeCallbacks(finish);
+                finish.run();
             }
-            result.finish();
-        }, 8000);
+        };
+        try {
+            checks.execute(check);
+        } catch (RejectedExecutionException failure) {
+            deadline.removeCallbacks(finish);
+            finish.run();
+            android.util.Log.w("NoDoomScroll", "health check already pending");
+        }
     }
 }

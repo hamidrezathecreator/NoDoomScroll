@@ -7,7 +7,7 @@ import java.util.*;
 public class Engine {
     public enum Decision {
         ALLOWED_NOT_PROTECTED, ALLOWED_SCHEDULED, ALLOWED_EMERGENCY,
-        BLOCKED_OUTSIDE_WINDOW, BLOCKED_BUDGET_EXHAUSTED
+        BLOCKED_OUTSIDE_WINDOW, BLOCKED_BUDGET_EXHAUSTED, BLOCKED_APP_LIMIT
     }
 
     static final Duration DELAY = Duration.ofHours(24), TRIAL = Duration.ofHours(72);
@@ -24,6 +24,7 @@ public class Engine {
     ZoneId oldZone;
     LocalDate budgetDay;
     int spent, sessions;
+    final Map<String, Long> appMillis = new HashMap<>();
     String sessionApp, lastRequest, waitApp;
     Instant sessionEnd;
     int sessionBoot, waitSeconds;
@@ -56,6 +57,15 @@ public class Engine {
 
     public void cancel(String key) { pending.remove(key); }
 
+    public void requestGroup(Set<String> apps, boolean protect, Instant now) {
+        for (String app : apps) {
+            if (app == null || app.isEmpty() || exempt.contains(app))
+                throw new IllegalArgumentException("Group contains an essential or invalid app");
+        }
+        for (String app : apps) request(new Settings.Change(protect ? Settings.Kind.PROTECT : Settings.Kind.UNPROTECT,
+                app, 0, null), now);
+    }
+
     public void tick(Instant now) {
         for (var it = pending.values().iterator(); it.hasNext(); ) {
             Pending p = it.next();
@@ -82,6 +92,7 @@ public class Engine {
         tick(now);
         boolean locked = restrictedUntil(now) != null;
         if (!settings.apps().contains(app) || (!settings.on() && !locked)) return Decision.ALLOWED_NOT_PROTECTED;
+        if (limitRemaining(app, now, zone) == 0) return Decision.BLOCKED_APP_LIMIT;
         boolean scheduled = !locked && open(now, zone)
                 && (zoneUntil == null || !now.isBefore(zoneUntil) || open(now, oldZone));
         if (scheduled) return Decision.ALLOWED_SCHEDULED;
@@ -174,12 +185,58 @@ public class Engine {
             budgetDay = day;
             spent = 0;
             sessions = 0;
+            appMillis.clear();
         }
         return Math.max(0, settings.budget() - spent);
     }
 
+    public void recordUsage(String app, long millis, Instant now, ZoneId zone) {
+        if (millis < 0) throw new IllegalArgumentException("negative usage");
+        remaining(now, zone);
+        if (settings.apps().contains(app)) {
+            Instant resetAt = budgetDay.atStartOfDay().plusMinutes(settings.reset()).atZone(zone).toInstant();
+            millis = Math.min(millis, Math.max(0, Duration.between(resetAt, now).toMillis()));
+            long used = appMillis.getOrDefault(app, 0L);
+            appMillis.put(app, used + Math.min(millis, 86_400_000L - used));
+        }
+    }
+
+    public long limitRemaining(String app, Instant now, ZoneId zone) {
+        remaining(now, zone);
+        Integer limit = settings.limits().get(app);
+        return limit == null ? Long.MAX_VALUE : Math.max(0, limit * 60_000L - appMillis.getOrDefault(app, 0L));
+    }
+
+    public Instant accessEndsAt(String app, Instant now, ZoneId zone, int boot) {
+        Decision decision = decide(app, now, zone, boot);
+        Instant end = decision == Decision.ALLOWED_EMERGENCY ? sessionEndsAt(now, boot) : null;
+        if (decision == Decision.ALLOWED_SCHEDULED) {
+            var closes = closesAt(now, zone);
+            if (closes != null) end = closes.atZone(zone).toInstant();
+            if (oldZone != null && zoneUntil != null && now.isBefore(zoneUntil)) {
+                var oldClose = closesAt(now, oldZone);
+                Instant oldEnd = oldClose == null ? null : oldClose.atZone(oldZone).toInstant();
+                if (oldEnd != null && (end == null || oldEnd.isBefore(end))) end = oldEnd;
+            }
+        }
+        if (decision != Decision.ALLOWED_EMERGENCY && decision != Decision.ALLOWED_SCHEDULED) return null;
+        long left = limitRemaining(app, now, zone);
+        Instant limit = left == Long.MAX_VALUE ? null : now.plusMillis(left);
+        return limit != null && (end == null || limit.isBefore(end)) ? limit : end;
+    }
+
     public List<Integer> choices(Instant now, ZoneId zone) {
+        return choices(remaining(now, zone));
+    }
+
+    public List<Integer> choices(String app, Instant now, ZoneId zone) {
+        long cap = limitRemaining(app, now, zone);
         int left = remaining(now, zone);
+        if (cap != Long.MAX_VALUE) left = Math.min(left, (int) ((cap + 59_999) / 60_000));
+        return choices(left);
+    }
+
+    private List<Integer> choices(int left) {
         var out = new ArrayList<Integer>();
         for (int m : new int[] {1, 2, 5}) if (m <= left) out.add(m);
         if (left > 0 && left < 5 && !out.contains(left)) out.add(left);
@@ -188,7 +245,8 @@ public class Engine {
 
     /** elapsed is elapsedRealtime in milliseconds. Returns the wait in seconds. */
     public int beginWait(String app, long elapsed, Instant now, ZoneId zone) {
-        if (faulted || remaining(now, zone) == 0) throw new IllegalStateException("no emergency access");
+        if (faulted || remaining(now, zone) == 0 || limitRemaining(app, now, zone) == 0)
+            throw new IllegalStateException("no emergency access");
         waitApp = app;
         waitStart = elapsed;
         return waitSeconds = WAITS[Math.min(2, settings.level() + sessions)];
@@ -200,7 +258,7 @@ public class Engine {
                                 Instant now, ZoneId zone, int boot) {
         if (requestId.equals(lastRequest)) return true; // retry: already charged
         if (faulted || !app.equals(waitApp) || elapsed - waitStart < waitSeconds * 1000L
-                || !choices(now, zone).contains(minutes)) return false;
+                || !choices(app, now, zone).contains(minutes) || limitRemaining(app, now, zone) == 0) return false;
         spent += minutes;
         sessions++;
         sessionApp = app;

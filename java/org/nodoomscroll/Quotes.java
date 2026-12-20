@@ -22,10 +22,10 @@ final class Quotes {
 
     private static final String[] TEXT_KEYS = {"quote", "text", "content", "body", "message", "q"};
     private static final String[] BY_KEYS = {"author", "by", "source", "person", "name", "a"};
-    private static final List<Quote> FALLBACK = List.of(
+    private static final List<Quote> FALLBACK = Collections.unmodifiableList(Arrays.asList(
             new Quote("While we are postponing, life speeds by.", "Seneca", "On the Shortness of Life \u00B7 9"),
             new Quote("Confine yourself to the present.", "Marcus Aurelius", "Meditations \u00B7 8.36"),
-            new Quote("Some things are in our control and others not.", "Epictetus", "Enchiridion \u00B7 1"));
+            new Quote("Some things are in our control and others not.", "Epictetus", "Enchiridion \u00B7 1")));
 
     private final Random random = new Random();
     private List<Quote> list = FALLBACK;

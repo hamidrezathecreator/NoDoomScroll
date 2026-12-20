@@ -3,12 +3,37 @@ package org.nodoomscroll.core;
 import java.util.*;
 
 public record Settings(boolean on, Set<String> apps, Map<Integer, Window> windows,
-                       int budget, int reset, int level) {
-    public static Settings initial() {
-        return new Settings(false, Set.of(), Map.of(), 0, 0, 0);
+                       int budget, int reset, int level, Map<String, Integer> limits) {
+    public Settings(boolean on, Set<String> apps, Map<Integer, Window> windows,
+                    int budget, int reset, int level) {
+        this(on, apps, windows, budget, reset, level, Collections.emptyMap());
     }
 
-    public enum Kind { ENABLE, PROTECT, UNPROTECT, WINDOW, REMOVE_WINDOW, BUDGET, RESET, WAIT }
+    public Settings {
+        range(budget, 0, 1440);
+        range(reset, 0, 1439);
+        range(level, 0, 2);
+        for (String app : apps) {
+            if (app == null || app.isEmpty()) throw new IllegalArgumentException("invalid app");
+        }
+        for (var entry : windows.entrySet()) {
+            Objects.requireNonNull(entry.getKey());
+            Objects.requireNonNull(entry.getValue());
+        }
+        apps = Collections.unmodifiableSet(new HashSet<>(apps));
+        windows = Collections.unmodifiableMap(new HashMap<>(windows));
+        for (var entry : limits.entrySet()) {
+            if (entry.getKey() == null || entry.getKey().isEmpty()) throw new IllegalArgumentException("invalid app");
+            range(entry.getValue(), 0, 1440);
+        }
+        limits = Collections.unmodifiableMap(new HashMap<>(limits));
+    }
+
+    public static Settings initial() {
+        return new Settings(false, Collections.emptySet(), Collections.emptyMap(), 0, 0, 0);
+    }
+
+    public enum Kind { ENABLE, PROTECT, UNPROTECT, WINDOW, REMOVE_WINDOW, BUDGET, RESET, WAIT, APP_LIMIT, REMOVE_LIMIT }
 
     public record Change(Kind kind, String app, int value, Window window) {
         /** A newer request with the same key replaces a pending one. */
@@ -16,6 +41,7 @@ public record Settings(boolean on, Set<String> apps, Map<Integer, Window> window
             return switch (kind) {
                 case PROTECT, UNPROTECT -> "app:" + app;
                 case WINDOW, REMOVE_WINDOW -> "window:" + value;
+                case APP_LIMIT, REMOVE_LIMIT -> "limit:" + app;
                 default -> kind.name();
             };
         }
@@ -24,6 +50,7 @@ public record Settings(boolean on, Set<String> apps, Map<Integer, Window> window
     Settings apply(Change c) {
         var a = new HashSet<>(apps);
         var w = new HashMap<>(windows);
+        var limits = new HashMap<>(this.limits);
         boolean o = on;
         int b = budget, r = reset, l = level;
         switch (c.kind()) {
@@ -35,8 +62,10 @@ public record Settings(boolean on, Set<String> apps, Map<Integer, Window> window
             case BUDGET -> b = range(c.value(), 0, 1440);
             case RESET -> r = range(c.value(), 0, 1439);
             case WAIT -> l = range(c.value(), 0, 2);
+            case APP_LIMIT -> limits.put(Objects.requireNonNull(c.app()), range(c.value(), 0, 1440));
+            case REMOVE_LIMIT -> limits.remove(Objects.requireNonNull(c.app()));
         }
-        return new Settings(o, Set.copyOf(a), Map.copyOf(w), b, r, l);
+        return new Settings(o, a, w, b, r, l, limits);
     }
 
     private static int range(int v, int lo, int hi) {
@@ -56,9 +85,15 @@ public record Settings(boolean on, Set<String> apps, Map<Integer, Window> window
     }
 
     boolean loosenedBy(Settings n) {
-        BitSet added = n.allowed();
-        added.andNot(allowed());
-        return (on && !n.on) || !n.apps.containsAll(apps) || !added.isEmpty()
-                || n.budget > budget || n.reset != reset || n.level < level;
+        boolean expanded = false;
+        if (!windows.equals(n.windows)) {
+            BitSet added = n.allowed();
+            added.andNot(allowed());
+            expanded = !added.isEmpty();
+        }
+        return (on && !n.on) || !n.apps.containsAll(apps) || expanded
+                || n.budget > budget || n.reset != reset || n.level < level
+                || limits.entrySet().stream().anyMatch(entry -> !n.limits.containsKey(entry.getKey())
+                    || n.limits.get(entry.getKey()) > entry.getValue());
     }
 }

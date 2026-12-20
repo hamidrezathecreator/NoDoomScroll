@@ -1,5 +1,6 @@
 """All screens. `app` supplies state (a dict), send(), theme dict and navigation."""
 from datetime import date, timedelta
+import json
 
 from kivy.graphics import Color, Line, RoundedRectangle
 from kivy.metrics import dp
@@ -10,11 +11,13 @@ from kivy.uix.image import Image
 from kivy.uix.modalview import ModalView
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.widget import Widget
+from kivy.uix.textinput import TextInput
 
 from . import components as c
 from . import theme as T
 from .compare import history, weeks
 from .wheel import ROW, SHOWN, TimeWheels
+from . import health
 
 DAYS = "Mon Tue Wed Thu Fri Sat Sun".split()
 START, END = "success", "accent"  # theme colours that tell the two window times apart
@@ -104,7 +107,8 @@ def pending(app, page):
         kind, _, what = key.partition(":")
         name = apps(app.state).get(what, (what,))[0]
         label = {"app": f"Unprotect {name}", "window": "Window change", "ENABLE": "Turn protection off",
-                 "BUDGET": "Raise budget", "RESET": "Change reset time", "WAIT": "Shorter wait"}[kind]
+                 "BUDGET": "Raise budget", "RESET": "Change reset time", "WAIT": "Shorter wait",
+                 "limit": f"Raise or remove daily limit for {name}"}[kind]
         card = c.Card(app.t, "raised")
         note = c.text(app.t, "", color="warning")
         card.add_widget(c.text(app.t, f"{label} takes effect {at}", color="warning"))
@@ -122,22 +126,17 @@ def until(app, key, prefix):
 
 def home(app, page):
     s, t = app.state, app.t
-    starting = s["enabled"] and not s["connected"]
-    detail = ("NoDoomScroll can’t reach its protection service. Close and reopen the app." if s.get("unreachable")
-              else "Stored settings are damaged. Protected apps stay blocked." if s["faulted"]
-              else "Advanced Protection prevents blocking." if s["advanced"]
-              else "Protection is turned off." if s["connected"]
-              else "The accessibility service is starting. Open this app again in a moment." if starting
-              else "Accessibility service is off.")
-    ok = s["protected"] and not s["advanced"]
+    detail = health.status_detail(s, app.health_age(), app.now_epoch())
+    ok = app.current_protection()
     if ok or s["faulted"] or s["advanced"] or s.get("unreachable"):
         fix = None  # nothing a button here could repair
-    elif s["connected"]:
+    elif health.healthy(s, app.health_age()):
         fix = lambda: app.change("ENABLE", value=1)
     else:
         fix = app.open_accessibility
     day = s["baselineDay"]
-    watching = s["baseline"].startswith("2") and not s["activated"] and s["connected"] and not s["on"]
+    watching = (s["baseline"].startswith("2") and not s["activated"] and not s["on"]
+                and health.healthy(s, app.health_age()) and not s["faulted"] and not ok)
     if watching:
         done = day > 7
         card = c.Card(t)
@@ -220,6 +219,7 @@ def app_list(app, page):
             return
         found = sorted((p for p in known if q in known[p][0].lower() or (q and q in p)),
                        key=lambda p: (p not in chosen, known[p][0].lower()))
+        limits = app_limits(app.state)
         for p in found[:app.shown]:
             name, icon = known[p]
             line = c.app_row(t, name, p + (" · browser" if p in browsers else ""), p in chosen)
@@ -227,6 +227,10 @@ def app_list(app, page):
             if icon:
                 line.add_widget(Image(source=icon, size_hint_x=None, width=dp(36)), index=len(line.children))
             listing.add_widget(line)
+            if p in chosen or p in limits:
+                cap = limits.get(p)
+                detail = "Daily limit: none" if cap is None else f"Daily limit: {cap[0]} min · {max(0, (cap[1] + 59999) // 60000)} min left"
+                listing.add_widget(c.button(t, detail, "secondary", lambda p=p: limit_sheet(app, p)))
         if len(found) > app.shown:
             listing.add_widget(c.button(t, f"Show more ({len(found) - app.shown} left)", "text",
                                         lambda: (setattr(app, "shown", app.shown + 30), fill())))
@@ -251,14 +255,147 @@ def app_list(app, page):
     def refresh_known():
         known.clear()
         known.update(apps(app.state))
+        chosen.clear()
+        chosen.update(app.state["selected"])
         browsers.clear()
         browsers.update(app.state["browsers"])
         fill()
 
     page.add_widget(c.text(t, "Blocking an app does not block its website. Protect your browsers too.",
                            "caption", "muted"))
+    page.add_widget(c.button(t, "Manage app groups", "secondary", lambda: groups_sheet(app)))
     fill()
     page.add_widget(listing)
+
+
+def app_limits(state):
+    return {parts[0]: (int(parts[1]), int(parts[2])) for line in state.get("appLimits", [])
+            for parts in [line.split("\t")]}
+
+
+def limit_sheet(app, package):
+    t = app.t
+    cap = app_limits(app.state).get(package)
+    value = dict(minutes=cap[0] if cap else 30)
+    view, panel = sheet(app, 550)
+    panel.add_widget(c.text(t, apps(app.state).get(package, (package,))[0], "section", bold=True))
+    lower = scrolling(panel)
+    lower.add_widget(c.text(t, "Daily app limit counts visible use during windows and emergency access. "
+                            "The app must be protected. Zero blocks all access. It resets with your daily budget.",
+                            color="muted"))
+    controls = c.stack()
+
+    def update(minutes):
+        value["minutes"] = minutes
+        controls.clear_widgets()
+        controls.add_widget(stepper(app, "Daily app limit", minutes, f"{minutes} min", 5, 0, 1440, update))
+        controls.add_widget(row(c.button(t, "-1 min", "secondary", lambda: update(max(0, value["minutes"] - 1))),
+                                c.button(t, "+1 min", "secondary", lambda: update(min(1440, value["minutes"] + 1)))))
+
+    update(value["minutes"])
+    lower.add_widget(controls)
+    lower.add_widget(c.text(t, "After the trial, raising or removing a limit waits 24 hours. "
+                            "Lowering it applies immediately.", "caption", "muted"))
+    lower.add_widget(c.button(t, "Save daily limit", on_press=lambda: (
+        view.dismiss(), app.change("APP_LIMIT", app=package, value=value["minutes"]))))
+    if cap is not None:
+        lower.add_widget(c.button(t, "Remove daily limit", "text", lambda: (
+            view.dismiss(), app.change("REMOVE_LIMIT", app=package))))
+    lower.add_widget(c.button(t, "Close", "text", view.dismiss))
+    view.open(animation=app.motion())
+    return view
+
+
+def groups_sheet(app):
+    t = app.t
+    view, panel = sheet(app, 640)
+    panel.add_widget(c.text(t, "App groups", "section", bold=True))
+    lower = scrolling(panel)
+    lower.add_widget(c.text(t, "Organize apps and change protection together. Each app keeps its own daily limit. "
+                            "Unprotecting still follows the 24-hour delay. Deleting a group leaves protection in place.",
+                            "caption", "muted"))
+    groups = json.loads(app.state.get("groupsJson", "{}"))
+    for name, members in sorted(groups.items()):
+        card = c.Card(t)
+        card.add_widget(c.text(t, f"{name} · {len(members)} apps", "section", bold=True))
+        card.add_widget(row(c.button(t, "Protect all", "secondary", lambda n=name: (
+            view.dismiss(), app.protect_group(n, True))),
+            c.button(t, "Unprotect all", "secondary", lambda n=name: (
+                view.dismiss(), app.protect_group(n, False)))))
+        card.add_widget(c.button(t, "Edit group", "text", lambda n=name: (
+            view.dismiss(), group_editor(app, n))))
+        lower.add_widget(card)
+    if not groups:
+        lower.add_widget(c.text(t, "No groups yet. Try Social, Video, or Games.", color="muted"))
+    lower.add_widget(c.button(t, "Create group", on_press=lambda: (view.dismiss(), group_editor(app))))
+    lower.add_widget(c.button(t, "Close", "text", view.dismiss))
+    view.open(animation=app.motion())
+    return view
+
+
+def group_editor(app, original=None):
+    t = app.t
+    groups = json.loads(app.state.get("groupsJson", "{}"))
+    members = set(groups.get(original, []))
+    known = apps(app.state)
+    for package in members:
+        known.setdefault(package, (package, ""))
+    view, panel = sheet(app, 700)
+    panel.add_widget(c.text(t, "Edit group" if original else "Create group", "section", bold=True))
+    name = TextInput(text=original or "", hint_text="Group name", multiline=False, size_hint_y=None,
+                     height=dp(52), font_name=T.REGULAR, font_size="16sp", foreground_color=t["text"],
+                     background_color=t["surface"], cursor_color=t["accent"])
+    panel.add_widget(name)
+    listing = c.stack()
+    count = c.text(t, "", "caption", "muted")
+    shown = dict(rows=30)
+
+    def toggle(package, on):
+        (members.add if on else members.discard)(package)
+        count.text = f"{len(members)} selected"
+
+    def fill(_query=""):
+        listing.clear_widgets()
+        query = search.input.text.strip().lower()
+        found = sorted((package for package in known if query in known[package][0].lower() or query in package.lower()),
+                       key=lambda package: (package not in members, known[package][0].lower()))
+        for package in found[:shown["rows"]]:
+            line = c.app_row(t, known[package][0], package, package in members)
+            line.children[0].changed = lambda on, package=package: toggle(package, on)
+            listing.add_widget(line)
+        if len(found) > shown["rows"]:
+            listing.add_widget(c.button(t, "Show more", "text", lambda: (
+                shown.update(rows=shown["rows"] + 30), fill())))
+        count.text = f"{len(members)} selected"
+
+    search = c.SearchBox(t, "", fill)
+    panel.add_widget(search)
+    panel.add_widget(count)
+    lower = scrolling(panel)
+    lower.add_widget(listing)
+    message = c.text(t, "", "caption", "error")
+    panel.add_widget(message)
+
+    def save_group():
+        title = name.text.strip()
+        if not title or len(title) > 40 or any(ord(char) < 32 for char in title):
+            message.text = "Use a group name of 1 to 40 characters."
+        elif title != original and title in groups:
+            message.text = "That group name is already used."
+        elif not members or len(members) > 200:
+            message.text = "Choose between 1 and 200 apps."
+        else:
+            view.dismiss()
+            app.save_group(title, members, original)
+
+    panel.add_widget(c.button(t, "Save group", on_press=save_group))
+    if original:
+        panel.add_widget(c.button(t, "Delete group", "text", lambda: (
+            view.dismiss(), app.save_group(original, None, original))))
+    panel.add_widget(c.button(t, "Close", "text", view.dismiss))
+    fill()
+    view.open(animation=app.motion())
+    return view
 
 
 def sheet(app, height):
@@ -506,7 +643,21 @@ def settings(app, page):
         "The emergency budget refills at this time every day.")))
     page.add_widget(card)
     page.add_widget(c.text(t, "Theme", color="muted"))
-    page.add_widget(chips(app, ("Dark", "Light"), int(app.theme == "light"), app.set_theme))
+    for start in (0, 3):
+        page.add_widget(row(*(c.button(t, theme.title(), "primary" if app.theme == theme else "secondary",
+                                      lambda index=index: app.set_theme(index))
+                              for index, theme in enumerate(T.THEME_NAMES) if start <= index < start + 3)))
+    page.add_widget(c.text(t, "Applies to the app, block screen, and status widget.", "caption", "muted"))
+    card = c.Card(t)
+    card.add_widget(c.text(t, "Session-ending reminders", "section", bold=True))
+    card.add_widget(c.text(t, "A brief on-screen reminder during the last minute of a window, "
+                            "emergency session, or daily app allowance. Blocking still happens at the deadline.",
+                            "caption", "muted"))
+    card.add_widget(c.Toggle(t, s.get("reminders", True), app.set_reminders))
+    page.add_widget(card)
+    page.add_widget(c.state_card(t, "Home-screen status widget", "Long-press your home screen, choose Widgets, "
+                                "then NoDoomScroll status. It shows the last check, its age, and the emergency "
+                                "budget at that check. Tap it to open current status."))
     quotes = c.Card(t)
     top = BoxLayout(size_hint_y=None, spacing=dp(16))
     names = BoxLayout(orientation="vertical", spacing=dp(6), size_hint_y=None)
@@ -520,8 +671,7 @@ def settings(app, page):
     quotes.add_widget(top)
     page.add_widget(quotes)
     state = lambda ok: "OK" if ok else "Needs attention"
-    service = ("OK" if s["connected"] else "Starting, open this app again in a moment" if s["enabled"]
-               else "Off. Turn it on in Accessibility settings")
+    service = health.status_detail(s, app.health_age(), app.now_epoch())
     page.add_widget(c.state_card(t, "Health", f"Accessibility service: {service}\n"
                     f"Stored data: {state(not s['faulted'])}\n"
                     f"Advanced Protection: {'On, blocking cannot work' if s['advanced'] else 'Off'}\n"
@@ -534,6 +684,11 @@ def settings(app, page):
         + " Menu names vary by model."))
     page.add_widget(c.button(t, "Battery settings", "secondary", app.open_battery))
     page.add_widget(c.button(t, "Accessibility settings", "secondary", app.open_accessibility))
+    page.add_widget(c.button(t, "Refresh connection", "secondary", app.retry_connection))
+    page.add_widget(c.state_card(t, "Diagnostics", "A local report contains device and app versions, service "
+                    "health, and recent error types. It excludes screen content, app lists, and usage history. "
+                    "Nothing is sent automatically."))
+    page.add_widget(c.button(t, "Copy diagnostic report", "secondary", app.copy_diagnostics))
     page.add_widget(c.state_card(t, "Limitations", LIMITS))
     page.add_widget(c.state_card(t, "Privacy", "Everything stays on this phone. No account, no analytics, "
                                  "no network."))
@@ -638,6 +793,9 @@ def render(app):
     t = app.t
     app.pinned = app.footer = None
     root = BoxLayout(orientation="vertical")
+    feedback = c.text(t, "", "caption", "warning")
+    app.watch(feedback, app.feedback_text)
+    root.add_widget(feedback)
     page = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(12), size_hint_y=None)
     page.bind(minimum_height=page.setter("height"))
     if app.step < 8:

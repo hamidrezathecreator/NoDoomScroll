@@ -6,7 +6,7 @@ from pathlib import Path
 src = (Path(__file__).parent.parent / "ui" / "theme.py").read_text()
 names = re.search(r'_NAMES = "([^"]+)"', src).group(1).split()
 themes = {n: dict(zip(names, re.search(rf'_{n.upper()} = "([^"]+)"', src).group(1).split()))
-          for n in ("dark", "light")}
+          for n in ("dark", "light", "forest", "ocean", "amoled")}
 
 
 def luminance(hex6):

@@ -9,136 +9,243 @@ import android.widget.*;
 import java.time.*;
 import java.util.*;
 import org.nodoomscroll.core.Engine.Decision;
+import org.nodoomscroll.core.DiagnosticLog.Event;
 
 public class BlockerService extends AccessibilityService {
     /** Recorded next to protected apps so shifted use is visible (spec 6A). Never blocked for it. */
-    private static final Set<String> SUBSTITUTES = Set.of("com.google.android.youtube",
+    private static final Set<String> SUBSTITUTES = Collections.unmodifiableSet(new HashSet<>(Arrays.asList("com.google.android.youtube",
             "com.zhiliaoapp.musically", "com.ss.android.ugc.trill", "com.instagram.android",
             "com.facebook.katana", "com.snapchat.android", "com.twitter.android", "com.reddit.frontpage",
             "com.android.chrome", "org.mozilla.firefox", "com.sec.android.app.sbrowser",
-            "com.brave.browser", "com.microsoft.emmx", "com.opera.browser");
+            "com.brave.browser", "com.microsoft.emmx", "com.opera.browser")));
     private long lastExempt;
-    private final Handler handler = new Handler(Looper.getMainLooper());
+    private HandlerThread enforcementThread;
+    private Handler handler;
+    private volatile boolean running;
+    private volatile long session;
+    private final java.util.concurrent.atomic.AtomicBoolean evalQueued = new java.util.concurrent.atomic.AtomicBoolean();
     private Core core;
     private LinearLayout overlay, actions;
     private TextView info, countdown, facts;
     private final Quotes quotes = new Quotes();
-    private long lastEval;
-    private boolean evalQueued;
     private View pipCover;
     private String blocked, foreground;
     private long since, lastSave, waitEnd;
+    private long usageSince = -1, widgetUpdated;
+    private final Set<String> usageApps = new HashSet<>();
+    private final org.nodoomscroll.core.SessionReminder reminders = new org.nodoomscroll.core.SessionReminder();
+    private String overlayTheme;
+    private Decision overlayDecision;
+    private boolean requesting;
     private Typeface regularFace, semiBoldFace;
 
     private final Runnable tick = new Runnable() {
         @Override
         public void run() {
-            handler.postDelayed(this, 1000); // first, so one failure cannot stop enforcement
-            safely(BlockerService.this::evaluate);
+            if (!running) return;
+            handler.postDelayed(this, 1000);
+            safely(() -> {
+                if (core == null) core = Core.get(BlockerService.this);
+                if (!running) return;
+                check(session);
+            });
         }
     };
 
     @Override
+    public void onCreate() {
+        super.onCreate();
+        enforcementThread = new HandlerThread("NoDoomScroll-enforcement");
+        enforcementThread.start();
+        handler = new Handler(enforcementThread.getLooper());
+    }
+
+    @Override
     protected void onServiceConnected() {
-        core = Core.get(this);
-        core.connected = true;
-        Health.connected(this);
+        if (running) return;
+        session = Health.status.connect(SystemClock.elapsedRealtime());
+        running = true;
+        handler.post(() -> {
+            Diagnostics.record(this, Event.CONNECTED, null);
+            safely(() -> Health.connected(this));
+        });
         handler.post(tick);
     }
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (core == null) return;
-        long gap = SystemClock.uptimeMillis() - lastEval;
-        if (gap >= 120) {
-            safely(this::evaluate);
-        } else if (!evalQueued) { // a burst of window events is one check, not dozens
-            evalQueued = true;
-            handler.postDelayed(() -> { evalQueued = false; safely(this::evaluate); }, 120 - gap);
+        if (running && evalQueued.compareAndSet(false, true)) {
+            handler.postDelayed(() -> {
+                evalQueued.set(false);
+                if (running && core != null) safely(() -> check(session));
+            }, 120);
         }
     }
 
     @Override
-    public void onInterrupt() { }
+    public void onInterrupt() {
+        Health.status.failed(session);
+        handler.post(() -> Diagnostics.record(this, Event.INTERRUPTED, null));
+    }
+
+    @Override
+    public boolean onUnbind(android.content.Intent intent) {
+        stop(false);
+        return super.onUnbind(intent);
+    }
 
     @Override
     public void onDestroy() {
-        handler.removeCallbacks(tick);
-        if (core != null) {
-            core.connected = false;
-            if (core.engine.settings.on()) Health.warn(this);
-        }
-        hide();
-        removePip();
+        stop(true);
         super.onDestroy();
+    }
+
+    private void stop(boolean destroy) {
+        running = false;
+        long stopped = session;
+        Health.status.disconnect(stopped);
+        evalQueued.set(false);
+        handler.removeCallbacksAndMessages(null);
+        handler.post(() -> {
+            try {
+                StatusWidget.update(this);
+                if (stopped > 0) Diagnostics.record(this, Event.DISCONNECTED, null);
+                if (core != null) {
+                    synchronized (core) {
+                        if (Health.status.latest(stopped)) safely(this::cancelWait);
+                        safely(() -> accountUsage(core.now()));
+                        usageApps.clear();
+                        safely(() -> track(null));
+                        safely(core::save);
+                        if (Health.status.latest(stopped) && !running && core.engine.settings.on()) {
+                            safely(() -> Health.warn(this));
+                        }
+                    }
+                }
+            } finally {
+                hide();
+                removePip();
+                if (destroy) enforcementThread.quitSafely();
+            }
+        });
+    }
+
+    private void check(long token) {
+        if (!running || !Health.status.current(token)) return;
+        try {
+            if (evaluate()) {
+                if (Health.status.succeeded(token, SystemClock.elapsedRealtime())) {
+                    Diagnostics.record(this, Event.RECOVERED, null);
+                    safely(() -> Health.connected(this));
+                }
+                if (SystemClock.elapsedRealtime() - widgetUpdated >= 15_000) {
+                    synchronized (core) { StatusWidget.capture(this, core); }
+                    widgetUpdated = SystemClock.elapsedRealtime();
+                }
+            } else if (running && Health.status.current(token)) {
+                Health.status.failed(token);
+                Diagnostics.record(this, Event.WINDOWS_UNAVAILABLE, null);
+            }
+        } catch (RuntimeException failure) {
+            Health.status.failed(token);
+            Diagnostics.record(this, Event.EVALUATION_FAILED, failure);
+            android.util.Log.e("NoDoomScroll", "enforcement check failed", failure);
+        }
     }
 
     private void safely(Runnable work) {
         try {
             work.run();
         } catch (RuntimeException x) { // the message only; never screen content
+            Health.status.failed(session);
+            Diagnostics.record(this, Event.EVALUATION_FAILED, x);
             android.util.Log.e("NoDoomScroll", "enforcement step failed", x);
         }
     }
 
-    private void evaluate() {
-        synchronized (core) {
-            lastEval = SystemClock.uptimeMillis();
-            if (SystemClock.elapsedRealtime() - lastExempt > 30_000) { // keyboard or launcher may change
-                core.refreshExempt();
-                lastExempt = SystemClock.elapsedRealtime();
-            }
-            if (!getSystemService(PowerManager.class).isInteractive()) {
+    private boolean evaluate() {
+        if (!getSystemService(PowerManager.class).isInteractive()) {
+            synchronized (core) {
+                accountUsage(core.now());
+                boolean used = !usageApps.isEmpty();
+                usageApps.clear();
                 cancelWait();
                 hide(); // rebuilt on wake if still blocked
                 removePip();
                 track(null);
-                return;
+                if (used) core.save();
+                return true;
             }
-            Set<String> visible = new LinkedHashSet<>();
-            String pipApp = null;
-            Rect pipBounds = new Rect();
-            for (AccessibilityWindowInfo w : getWindows()) {
+        }
+        Set<String> visible = new LinkedHashSet<>();
+        String pipApp = null;
+        Rect pipBounds = new Rect();
+        for (AccessibilityWindowInfo window : getWindows()) {
+            try {
+                if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                AccessibilityNodeInfo root = window.getRoot();
+                if (root == null) continue;
+                CharSequence name;
                 try {
-                    if (w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
-                    AccessibilityNodeInfo root = w.getRoot();
-                    if (root == null) continue;
-                    CharSequence name = root.getPackageName(); // the package name only, nothing else is read
-                    root.recycle(); // required below API 33; harmless after
-                    if (name == null) continue;
-                    if (w.isInPictureInPictureMode()) { // covered separately, never full screen
-                        pipApp = name.toString();
-                        w.getBoundsInScreen(pipBounds);
-                    } else {
-                        visible.add(name.toString());
-                    }
+                    name = root.getPackageName();
                 } finally {
-                    w.recycle();
+                    root.recycle();
                 }
+                if (name == null) continue;
+                if (window.isInPictureInPictureMode()) {
+                    pipApp = name.toString();
+                    window.getBoundsInScreen(pipBounds);
+                } else {
+                    visible.add(name.toString());
+                }
+            } finally {
+                window.recycle();
+            }
+        }
+        if (!running) return false;
+        synchronized (core) {
+            Instant now = core.now();
+            accountUsage(now);
+            boolean accrued = !usageApps.isEmpty();
+            usageApps.clear();
+            if (SystemClock.elapsedRealtime() - lastExempt > 30_000) {
+                core.refreshExempt();
+                lastExempt = SystemClock.elapsedRealtime();
             }
             coverPip(pipApp, pipBounds);
             // Our overlay can hide the blocked window from the list.
             if (visible.isEmpty() && blocked != null) visible.add(blocked);
-            if (visible.isEmpty()) return;
+            if (visible.isEmpty()) {
+                track(null);
+                return false;
+            }
 
-            Instant now = core.now();
             String target = null, shown = null;
             Decision why = null;
             for (String app : visible) {
                 Decision d = core.engine.decide(app, now, ZoneId.systemDefault(), core.boot());
                 if (core.engine.settings.apps().contains(app)
                         || (SUBSTITUTES.contains(app) && !core.engine.isExempt(app))) shown = app;
-                if (d == Decision.BLOCKED_OUTSIDE_WINDOW || d == Decision.BLOCKED_BUDGET_EXHAUSTED) {
+                if (isBlocked(d)) {
                     target = app;
                     why = d;
-                    break;
+                } else if (core.engine.settings.apps().contains(app)) {
+                    usageApps.add(app);
+                    remind(app, now);
                 }
             }
+            if (pipApp != null && !isBlocked(core.engine.decide(pipApp, now, ZoneId.systemDefault(), core.boot()))
+                    && core.engine.settings.apps().contains(pipApp)) {
+                usageApps.add(pipApp);
+                remind(pipApp, now);
+            }
+            if (target != null) usageApps.clear();
             track(target == null ? shown : null);
             if (target == null) {
                 cancelWait();
                 hide();
-            } else if (!target.equals(blocked)) {
+            } else if (!target.equals(blocked) || why != overlayDecision || !Objects.equals(overlayTheme,
+                    getSharedPreferences("setup", MODE_PRIVATE).getString("theme", "dark"))) {
                 cancelWait();
                 hide();
                 show(target, why);
@@ -150,10 +257,12 @@ public class BlockerService extends AccessibilityService {
                 if (left > 0) info.setText(String.format(Locale.getDefault(), "Wait %d:%02d", left / 60, left % 60));
                 else offerDurations();
             }
-            if (SystemClock.elapsedRealtime() - lastSave > 30_000) {
+            if ((why == Decision.BLOCKED_APP_LIMIT && accrued)
+                    || SystemClock.elapsedRealtime() - lastSave > (usageApps.isEmpty() ? 30_000 : 5000)) {
                 core.save();
                 lastSave = SystemClock.elapsedRealtime();
             }
+            return true;
         }
     }
 
@@ -161,7 +270,7 @@ public class BlockerService extends AccessibilityService {
         Decision d = app == null ? null
                 : core.engine.decide(app, core.now(), ZoneId.systemDefault(), core.boot());
         WindowManager wm = getSystemService(WindowManager.class);
-        if (d != Decision.BLOCKED_OUTSIDE_WINDOW && d != Decision.BLOCKED_BUDGET_EXHAUSTED) {
+        if (!isBlocked(d)) {
             removePip();
             return;
         }
@@ -171,12 +280,51 @@ public class BlockerService extends AccessibilityService {
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.OPAQUE);
         p.gravity = Gravity.TOP | Gravity.LEFT;
         if (pipCover == null) {
-            pipCover = new View(this);
-            pipCover.setBackgroundColor(Color.BLACK);
-            wm.addView(pipCover, p);
+            View cover = new View(this);
+            cover.setBackgroundColor(Color.BLACK);
+            try {
+                wm.addView(cover, p);
+                pipCover = cover;
+            } catch (RuntimeException failure) {
+                Diagnostics.record(this, Event.PIP_FAILED, failure);
+                performGlobalAction(GLOBAL_ACTION_HOME);
+                throw failure;
+            }
         } else {
-            wm.updateViewLayout(pipCover, p);
+            try {
+                wm.updateViewLayout(pipCover, p);
+            } catch (RuntimeException failure) {
+                removePip();
+                Diagnostics.record(this, Event.PIP_FAILED, failure);
+                performGlobalAction(GLOBAL_ACTION_HOME);
+                throw failure;
+            }
         }
+    }
+
+    private static boolean isBlocked(Decision decision) {
+        return decision == Decision.BLOCKED_OUTSIDE_WINDOW || decision == Decision.BLOCKED_BUDGET_EXHAUSTED
+                || decision == Decision.BLOCKED_APP_LIMIT;
+    }
+
+    private void accountUsage(Instant now) {
+        long elapsed = SystemClock.elapsedRealtime();
+        if (usageSince >= 0) {
+            long millis = Math.max(0, Math.min(2000, elapsed - usageSince));
+            for (String app : usageApps) core.engine.recordUsage(app, millis, now, ZoneId.systemDefault());
+        }
+        usageSince = elapsed;
+    }
+
+    private void remind(String app, Instant now) {
+        if (!getSharedPreferences("setup", MODE_PRIVATE).getBoolean("reminders", true)) return;
+        Instant end = core.engine.accessEndsAt(app, now, ZoneId.systemDefault(), core.boot());
+        if (!reminders.shouldRemind(app, now, end)) return;
+        long token = session;
+        new Handler(Looper.getMainLooper()).post(() -> {
+            if (running && Health.status.current(token)) Toast.makeText(this,
+                    "Access ends in under a minute. Time to wrap up.", Toast.LENGTH_LONG).show();
+        });
     }
 
     private void removePip() {
@@ -216,6 +364,7 @@ public class BlockerService extends AccessibilityService {
                             | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
                     PixelFormat.OPAQUE));
         } catch (RuntimeException x) {
+            Diagnostics.record(this, Event.OVERLAY_FAILED, x);
             android.util.Log.e("NoDoomScroll", "block screen failed", x);
             overlay = null;
             info = null;
@@ -224,9 +373,11 @@ public class BlockerService extends AccessibilityService {
             actions = null;
             blocked = null;
             performGlobalAction(GLOBAL_ACTION_HOME);
-            return;
+            throw x;
         }
         overlay = view;
+        overlayDecision = why;
+        overlayTheme = getSharedPreferences("setup", MODE_PRIVATE).getString("theme", "dark");
         blocked = app;
         core.count(app, "blocked", 1); // after drawing, so the database work cannot delay the screen
         int times = core.blockedToday(app);
@@ -244,7 +395,8 @@ public class BlockerService extends AccessibilityService {
         var next = core.engine.nextOpen(now, zone);
         var lock = core.engine.restrictedUntil(now);
         boolean damaged = core.engine.faulted;
-        if (damaged || next == null) {
+        boolean capped = blocked != null && core.engine.limitRemaining(blocked, now, zone) == 0;
+        if (damaged || capped || next == null) {
             countdown.setText("");
         } else {
             long secs = Math.max(0, Duration.between(now.atZone(zone).toLocalDateTime(), next).getSeconds());
@@ -255,6 +407,12 @@ public class BlockerService extends AccessibilityService {
             if (next != null) f.append("\nAccess at ").append(
                     java.time.format.DateTimeFormatter.ofPattern("EEE HH:mm").format(next));
             f.append("\nEmergency budget left: ").append(core.engine.remaining(now, zone)).append(" min");
+            if (capped) f.append("\nDaily app limit reached. Resets at ").append(String.format(Locale.ROOT,
+                    "%02d:%02d", core.engine.settings.reset() / 60, core.engine.settings.reset() % 60));
+            else if (blocked != null && core.engine.settings.limits().containsKey(blocked)) {
+                f.append("\nDaily app allowance left: ").append(clock(
+                        (core.engine.limitRemaining(blocked, now, zone) + 999) / 1000));
+            }
         }
         facts.setText(f.toString());
     }
@@ -277,7 +435,7 @@ public class BlockerService extends AccessibilityService {
         root.setAccessibilityPaneTitle("NoDoomScroll");
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.setBackgroundColor(Color.parseColor("#0E0F13"));
+        root.setBackgroundColor(Color.parseColor(Appearance.color(this, 0)));
         root.setPadding(dp(24), dp(48), dp(24), dp(32));
         var zone = ZoneId.systemDefault();
         var now = core.now();
@@ -324,6 +482,8 @@ public class BlockerService extends AccessibilityService {
                 ? name + " stays blocked because NoDoomScroll\u2019s stored settings are damaged. Open NoDoomScroll for how to fix this."
                 : locked
                 ? name + " is locked by your focus timer."
+                : why == Decision.BLOCKED_APP_LIMIT
+                ? name + " has reached its daily app limit."
                 : why == Decision.BLOCKED_BUDGET_EXHAUSTED
                 ? name + " is blocked outside your access windows, and today\u2019s emergency budget is used up."
                 : name + " is blocked outside your access windows.";
@@ -338,14 +498,21 @@ public class BlockerService extends AccessibilityService {
         info = text(root, "", 18, "#FFB84D");
         info.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE); // a countdown every second would flood a screen reader
         button(root, "Leave", "#FF5A36", "#0E0F13", () -> {
-            core.count(blocked, "leave", 1);
-            cancelWait();
-            performGlobalAction(GLOBAL_ACTION_HOME);
+            String leaving = blocked;
+            safely(this::cancelWait);
+            if (performGlobalAction(GLOBAL_ACTION_HOME)) {
+                hide();
+                removePip();
+            } else {
+                info.setText("Could not open Home. Try your device's Home control.");
+            }
+            core.count(leaving, "leave", 1);
         });
         actions = column();
         root.addView(actions);
         if (!damaged && why == Decision.BLOCKED_OUTSIDE_WINDOW) button(actions, "Emergency access", null, "#A3A8B5", () -> {
             int seconds = core.engine.beginWait(blocked, SystemClock.elapsedRealtime(), core.now(), zone);
+            requesting = true;
             waitEnd = SystemClock.elapsedRealtime() + seconds * 1000L;
             core.count(blocked, "requests", 1);
             actions.removeAllViews();
@@ -357,19 +524,20 @@ public class BlockerService extends AccessibilityService {
         waitEnd = 0;
         info.setText("");
         var sheet = new android.graphics.drawable.GradientDrawable();
-        sheet.setColor(Color.parseColor("#181A20"));
+        sheet.setColor(Color.parseColor(Appearance.color(this, 1)));
         float r = dp(20);
         sheet.setCornerRadii(new float[] {r, r, r, r, 0, 0, 0, 0});
         actions.setBackground(sheet);
         actions.setPadding(dp(16), dp(8), dp(16), dp(16));
         text(actions, "Choose how long", 18, "#F4F5F7");
         String request = UUID.randomUUID().toString();
-        for (int minutes : core.engine.choices(core.now(), ZoneId.systemDefault())) {
+        for (int minutes : core.engine.choices(blocked, core.now(), ZoneId.systemDefault())) {
             button(actions, minutes + " min", "#22252D", "#F4F5F7", () -> {
                 if (core.engine.startSession(request, blocked, minutes, SystemClock.elapsedRealtime(),
                         core.now(), ZoneId.systemDefault(), core.boot())) {
                     core.count(blocked, "sessions", 1);
                     core.save();
+                    requesting = false;
                     hide();
                 }
             });
@@ -380,7 +548,8 @@ public class BlockerService extends AccessibilityService {
     }
 
     private void cancelWait() {
-        if (waitEnd == 0) return;
+        if (!requesting) return;
+        requesting = false;
         waitEnd = 0;
         core.engine.cancelWait();
         core.count(blocked, "cancelled", 1);
@@ -422,7 +591,7 @@ public class BlockerService extends AccessibilityService {
         v.setTypeface(inter(sp >= 18 ? "SemiBold" : "Regular"));
         v.setFontFeatureSettings("tnum");
         v.setTextSize(sp);
-        v.setTextColor(Color.parseColor(color));
+        v.setTextColor(Color.parseColor(Appearance.replace(this, color)));
         v.setGravity(Gravity.CENTER);
         v.setPadding(0, dp(8), 0, dp(8));
         parent.addView(v);
@@ -435,12 +604,17 @@ public class BlockerService extends AccessibilityService {
         b.setTypeface(inter("SemiBold"));
         b.setAllCaps(false);
         b.setTextSize(16);
-        b.setTextColor(Color.parseColor(color));
+        b.setTextColor(Color.parseColor(color.equals("#0E0F13") ? Appearance.color(this, 6)
+                : Appearance.replace(this, color)));
         var shape = new android.graphics.drawable.GradientDrawable();
         shape.setCornerRadius(dp(14));
-        shape.setColor(fill == null ? Color.TRANSPARENT : Color.parseColor(fill));
+        shape.setColor(fill == null ? Color.TRANSPARENT : Color.parseColor(Appearance.replace(this, fill)));
         b.setBackground(shape);
-        b.setOnClickListener(v -> { synchronized (core) { safely(action); } });
+        b.setOnClickListener(v -> {
+            synchronized (core) {
+                if (running && overlay != null && b.isAttachedToWindow() && b.getRootView() == overlay) safely(action);
+            }
+        });
         var p = new LinearLayout.LayoutParams(-1, dp(52));
         p.topMargin = dp(8);
         parent.addView(b, p);
@@ -451,6 +625,11 @@ public class BlockerService extends AccessibilityService {
         overlay = null;
         blocked = null;
         waitEnd = 0;
+        requesting = false;
+        info = null;
+        countdown = null;
+        facts = null;
+        actions = null;
         if (view == null) return;
         try {
             getSystemService(WindowManager.class).removeView(view);

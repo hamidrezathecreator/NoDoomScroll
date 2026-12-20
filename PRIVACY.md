@@ -11,7 +11,19 @@ or logs screen text or input.
 **Stored on your phone:** your settings and schedules; the list of installed launchable apps' icons
 (cache); daily counts of openings, time, blocks, choices and emergency use for protected apps and common
 substitute apps (video, social, browsers), kept for 90 days.
+Per-app daily allowances and their current counters are stored with protection settings. Group names
+and membership, reminder preferences, and the selected theme stay on the phone. The optional home-screen
+widget stores its last check time, protection result, and emergency budget snapshot, which are visible
+on the home screen. Session-ending reminders use local on-screen messages; nothing is sent elsewhere.
 
-**Sharing:** none. Nothing leaves your phone. Backup is off.
+**Local diagnostics:** the latest 64 service lifecycle and error events are kept on your phone. They
+contain timestamps, event names, and exception class names, without error messages, screen content,
+app lists, schedules, or usage history. Repeated identical events are coalesced. A diagnostic report
+also includes the app version, Android API version, manufacturer/model, service health, and a small
+in-memory list of UI request failures (operation and exception type only).
+
+**Sharing:** nothing is sent automatically. Settings > Copy diagnostic report puts this report on your
+clipboard so you can choose whether and with whom to share it. Clipboard handling follows your device's
+settings. Backup is off.
 
 **Deleting:** clear the app's data or uninstall it.

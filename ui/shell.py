@@ -10,16 +10,18 @@ from kivy.core.window import Window
 from kivy.uix.boxlayout import BoxLayout
 
 from . import screens
-from .theme import THEMES
+from .theme import THEMES, THEME_NAMES
+from . import health
 
 
 EMPTY = dict(
-    apps=[], browsers=[], windows=[], selected=[], pendingList=[], stats=[],
+    apps=[], browsers=[], windows=[], selected=[], pendingList=[], stats=[], appLimits=[], groupsJson="{}",
     baseline="", next="", closes="", trial="", today="1970-01-01", activated="", error="",
     remaining=0, budget=0, reset=0, level=0, nowMinute=0, baselineDay=0,
     nowEpoch=0, closesEpoch=0, nextEpoch=0, restrictEnd=0, sessionEnd=0, trialEpoch=0,
     protected=False, connected=False, enabled=False, faulted=False, advanced=False, on=False,
-    notifications=True, stoic=True, unreachable=False)
+    notifications=True, stoic=True, unreachable=False, healthy=False, serviceState="starting",
+    heartbeatAge=-1, healthObserved=-1, reminders=True, theme="dark")
 
 # Deadlines the Home screen counts down to. When one passes, the service is asked what happens next.
 DEADLINES = ("closesEpoch", "nextEpoch", "restrictEnd", "sessionEnd", "trialEpoch")
@@ -33,6 +35,8 @@ class Shell(App):
         except (OSError, ValueError):
             saved = {}
         self.theme, self.step = saved.get("theme", "dark"), saved.get("step", 0)
+        if self.theme not in THEMES:
+            self.theme = "dark"
         self.tab, self.week, self.scroll, self.where, self.query = "Home", False, None, None, ""
         self.shown = 30  # rows of the app list on screen; survives redraws so a toggle does not collapse it
         self.pinned = self.footer = self.refresh = self.on_apps = None
@@ -87,9 +91,17 @@ class Shell(App):
         self.live.append((label, fn))
 
     def tick(self, _dt):
-        if self.step < 8 or self.state.get("unreachable") or not self.state["nowEpoch"]:
-            return
         self.ticks += 1
+        if self.ticks % 5 == 0:
+            self.poll_health()
+        for label, fn in self.live:
+            text = fn()
+            if label.text != text:
+                label.text = text
+        if self.step < 8 or self.state.get("unreachable") or not self.state["nowEpoch"]:
+            if self.ticks % 5 == 0:
+                self.send("state")
+            return
         now = self.now_epoch()
         passed = any(0 < self.state[k] <= now for k in DEADLINES)
         if passed or self.ticks % 30 == 0:  # something just changed, or a periodic check against the service
@@ -98,11 +110,6 @@ class Shell(App):
             if passed or before != tuple(self.state[k] for k in DEADLINES + ("protected", "remaining")):
                 self.draw()
             return
-        for label, fn in self.live:
-            text = fn()
-            if label.text != text:
-                label.text = text
-
     # services supplied by the platform layer -------------------------------
 
     def motion(self):
@@ -110,6 +117,41 @@ class Shell(App):
 
     def maker(self):
         return ""
+
+    def poll_health(self):
+        pass
+
+    def health_age(self):
+        return 0
+
+    def current_protection(self):
+        return health.protected(self.state, self.health_age(), self.now_epoch())
+
+    def request_status(self):
+        return dict(pending=0, saving=False, slow=False)
+
+    def feedback_text(self):
+        pending = self.request_status()
+        if pending["slow"]:
+            return "The service is taking longer than expected. Pending changes may still complete; wait before retrying."
+        if pending["saving"]:
+            return "Saving changes... Waiting for confirmation."
+        if getattr(self, "request_error", ""):
+            return self.request_error
+        if self.state.get("unreachable"):
+            return "Connecting to the protection service. Retrying automatically..."
+        if not self.apps_ready and pending["pending"]:
+            return "Loading your apps..."
+        return getattr(self, "diagnostic_message", "")
+
+    def retry_connection(self):
+        self.request_error = ""
+        self.poll_health()
+        self.send("state")
+
+    def copy_diagnostics(self):
+        self.diagnostic_message = "Diagnostics are available in the Android app."
+        self.draw()
 
     def open_battery(self):
         pass
@@ -160,8 +202,22 @@ class Shell(App):
         self.send("stoic", value=int(on))
 
     def set_theme(self, i):
-        self.theme = ("dark", "light")[i]
+        self.theme = THEME_NAMES[i]
+        self.send("theme", self.theme)
         self.save()
+
+    def set_reminders(self, on):
+        self.send("reminders", value=int(on))
+        self.draw()
+
+    def save_group(self, name, members, original=None):
+        self.send("groups", json.dumps(dict(name=name, members=None if members is None else sorted(members),
+                                            original=original)))
+        self.draw()
+
+    def protect_group(self, name, on):
+        self.send("groupProtect", name, value=int(on))
+        self.draw()
 
     def set_week(self, i):
         self.week = bool(i)

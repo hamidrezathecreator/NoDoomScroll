@@ -4,6 +4,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 
+COMPATIBILITY_LINT = """
+android {
+    lintOptions {
+        abortOnError true
+        checkOnly 'NewApi', 'InlinedApi'
+    }
+}
+"""
+
 SERVICE = """    <service
         android:name="org.nodoomscroll.BlockerService"
         android:process=":enforcement"
@@ -48,20 +57,34 @@ QUERIES = """<queries>
     </queries>
     """
 
+WIDGET = """    <receiver android:name="org.nodoomscroll.StatusWidget"
+        android:process=":enforcement" android:exported="false" android:label="NoDoomScroll status">
+        <intent-filter>
+            <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+        </intent-filter>
+        <meta-data android:name="android.appwidget.provider" android:resource="@xml/nds_widget_info" />
+    </receiver>
+"""
+
 
 def patch_manifest(text):
-    if "org.nodoomscroll.BlockerService" in text:
-        return text
     if text.count("</application>") != 1:
         raise RuntimeError("manifest layout changed: cannot insert service")
-    text = text.replace("<application", QUERIES + "<application", 1)
-    return text.replace("</application>", SERVICE + "    </application>")
+    if "org.nodoomscroll.BlockerService" not in text:
+        text = text.replace("<application", QUERIES + "<application", 1)
+        text = text.replace("</application>", SERVICE + "    </application>")
+    if "org.nodoomscroll.StatusWidget" not in text:
+        text = text.replace("</application>", WIDGET + "    </application>")
+    return text
 
 
 def patch_gradle(text):
     """The Java here uses records, switch expressions and var, which need source level 16 or higher.
-    p4a's template has pinned 1.8; this raises it, and does nothing if the template already moved on."""
-    return text.replace("JavaVersion.VERSION_1_8", "JavaVersion.VERSION_17")
+    Raises older templates to Java 17 and makes unsupported platform API calls fail compatibility lint."""
+    text = text.replace("JavaVersion.VERSION_1_8", "JavaVersion.VERSION_17")
+    if COMPATIBILITY_LINT not in text:
+        text += COMPATIBILITY_LINT
+    return text
 
 
 def before_apk_assemble(toolchain):
