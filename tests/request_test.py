@@ -124,6 +124,7 @@ class PlatformTest(unittest.TestCase):
         self.app.on_apps = None
         self.app.apps_ready = True
         self.app.draw = Mock()
+        self.app.request_draw = Mock()  # Shell.request_draw: redraw once, on the next frame, if something changed
         self.app.apps_loaded = Mock()
 
     def complete(self):

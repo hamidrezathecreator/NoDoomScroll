@@ -197,7 +197,7 @@ Count one blocked attempt per interruption, not per system event.
 
 ## 11. Visual design
 
-**Direction:** calm, modern and serious. Dark by default, with a light theme. One accent colour, generous space, large numbers, no gamification or streak confetti.
+**Direction:** calm, modern and serious. Dark by default, with a light theme. One accent colour, generous space, large numbers, no confetti and no medal, star or other streak artwork. The emergency-free streak is a gamified number and a progress bar to the next goal, never capped, and it is always the last item on Home and Stats.
 
 ### 11.1 Design tokens
 

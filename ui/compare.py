@@ -144,3 +144,17 @@ def emergency_free(rows, today, activated):
     data = daily(rows)
     start_date = date.fromisoformat(activated)
     return _streak(data, lambda day: data.get((day, "sessions"), 0) == 0, start_date, today - timedelta(days=1))
+
+
+MILESTONES = (1, 3, 7, 14, 30, 60, 100, 150, 200, 365)
+
+
+def milestone(days):
+    """(previous, next) goal around a streak of `days`. Never ends: after 365 the goals are every 100 days."""
+    low = 0
+    for goal in MILESTONES:
+        if days < goal:
+            return low, goal
+        low = goal
+    high = (days // 100 + 1) * 100
+    return max(low, high - 100), high

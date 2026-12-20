@@ -23,7 +23,7 @@ See TESTING.md and CHANGES.md.
 ## Daily features
 - **Polished Home and loading:** the existing brand icon replaces the default startup image; app loading
   has an animated brand indicator. Home shows the current time, a labeled timeline with a live now marker,
-  and medal-style streak rewards. Calls pause and resume the UI; focused search survives background refreshes.
+  and a plain-text emergency-free streak (big day count, bar to the next goal, no artwork) as the last item on Home. Calls pause and resume the UI; focused search survives background refreshes.
 - **Local access reminders:** with reminders and notifications enabled, receive one alert halfway through
   each access window and one in its final minute. They run through the accessibility service while other
   apps are visible; Android sleep restrictions may delay them. See TESTING.md for the call and widget checks.

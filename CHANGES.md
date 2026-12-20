@@ -198,6 +198,17 @@ and quotes instead of the old block-screen headline.
 
 # Changes in this revision
 
+## Home, streak and app switching (latest)
+- Emergency ring: drawn from its own position and size and centred by the layout (it was drawn from a position
+  read once, which could be stale, leaving it at the bottom-left, partly off screen). It now sits under the status card.
+- Streak: the medal and star drawing is gone for good. It is a big day count in the theme accent colour, a bar to
+  the next goal (1, 3, 7, 14, 30, 60, 100, 150, 200, 365, then every 100 days, with no end) and a best/"longest yet" line.
+  It is the last item on Home and on Stats.
+- Switching apps and back: replies no longer rebuild the whole screen when nothing shown changed (only the clock
+  and heartbeat age changed), several replies in a frame draw once, nothing is built while the app is in the
+  background, and the animation-setting lookup (slow Java reflection) is cached for a minute instead of every redraw.
+  Not confirmed on a device. If it still freezes, send the Android ANR trace or `adb logcat` around the freeze.
+
 ## Latest
 - First CI run: tests passed; the build stopped in buildozer's SDK setup (it chose pre-release
   `build-tools;38.0.0rc2`, which sdkmanager cannot install). Added `tools/patch_buildozer.py` (skips

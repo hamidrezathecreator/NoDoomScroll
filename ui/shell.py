@@ -27,6 +27,8 @@ EMPTY = dict(
 
 # Deadlines the Home screen counts down to. When one passes, the service is asked what happens next.
 DEADLINES = ("closesEpoch", "nextEpoch", "restrictEnd", "sessionEnd", "trialEpoch", "cooldownEnd")
+# Change on every reply without changing anything on screen (the screen counts time itself).
+VOLATILE = ("nowEpoch", "nowMinute", "stateObserved", "healthObserved", "heartbeatAge")
 
 
 class Shell(App):
@@ -45,6 +47,8 @@ class Shell(App):
         self.live, self.apps_ready, self.ticks = [], False, 0
         self.history_ready = False
         self.box = BoxLayout()
+        self.drawn_signature = None
+        self.draw_later = Clock.create_trigger(lambda _dt: self.draw())
         Window.softinput_mode = "resize"  # the keyboard shrinks the screen, so a pinned search box stays visible
         self.stamp = time.monotonic()
         self.state = self.call("state")  # quick. The slow app list loads after the first screen is up.
@@ -96,9 +100,24 @@ class Shell(App):
         self.scroll.scroll_y, self.where = keep, where
         self.box.clear_widgets()
         self.box.add_widget(root)
+        self.drawn_signature = self.signature()
         if moved and self.motion():
             self.page.opacity = 0
             Animation(opacity=1, duration=.18, t="out_quad").start(self.page)
+
+    def signature(self):
+        """Everything the screen is built from, except values that tick without changing what is shown."""
+        return (tuple(sorted((key, tuple(value) if isinstance(value, list) else value)
+                             for key, value in self.state.items() if key not in VOLATILE)),
+                self.theme, self.apps_ready, self.history_ready,
+                getattr(self, "request_error", ""), getattr(self, "diagnostic_message", ""))
+
+    def request_draw(self):
+        """Redraw on the next frame, once however many replies arrive, and only if something shown has changed.
+        Nothing is built while the app is in the background; the first reply after coming back catches up."""
+        if getattr(self, "paused", False) or self.signature() == self.drawn_signature:
+            return
+        self.draw_later()
 
     def input_blurred(self, widget, focused):
         widget.unbind(focus=self.input_blurred)

@@ -2,7 +2,7 @@
 
 Desktop checks cover pause/resume polling, focused search identity through repeated background redraws,
 deferred redraw after blur, independent app discovery and ordered settings snapshots, branded loading,
-clock-axis canvases, empty feedback spacing, reward visuals, and reminder thresholds. Engine tests
+clock-axis canvases, empty feedback spacing, streak card (no artwork, always last), and reminder thresholds. Engine tests
 compare a full week of indexed decisions with Window.contains, including scoped and disabled windows,
 Sunday rollover, overlapping windows, continuous access and cache invalidation.
 

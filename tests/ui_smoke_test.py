@@ -18,6 +18,7 @@ Config.set("graphics", "height", "760")
 from kivy.base import EventLoop
 from kivy.clock import Clock
 from kivy.core.window import Window
+from kivy.uix.floatlayout import FloatLayout
 from ui.shell import EMPTY, Shell
 from ui import screens
 from ui.theme import THEME_NAMES
@@ -237,18 +238,78 @@ class ScreensTest(unittest.TestCase):
             health.assert_called_once()
             send.assert_called_once_with("state")
 
-    def test_home_has_time_axis_and_streak_reward(self):
+    def test_home_has_time_axis_and_streak(self):
         self.app.state.update(activated="2026-12-10", stats=[])
+        self.app.history_ready = True
         self.draw(8, "Home")
         content = labels(self.app.page)
         for hour in ("00:00", "06:00", "12:00", "18:00", "24:00"):
             self.assertIn(hour, content)
         self.assertIn("Emergency-free streak", content)
-        self.assertTrue(any(isinstance(widget, components.Medal) for widget in descendants(self.app.page)))
+        self.assertFalse(hasattr(components, "Medal"))  # numbers and a bar only: no medal, stars or other art
         timeline = next(widget for widget in descendants(self.app.page) if isinstance(widget, screens.Lanes))
         timeline.draw()
         for label in timeline.ticks:
             self.assertIn(label.canvas, timeline.canvas.children)
+
+    def test_streak_is_last_on_home_and_stats_and_ring_is_not(self):
+        self.app.state.update(activated="2026-12-10", stats=["2026-12-16,example.app,millis,60000"])
+        self.app.history_ready = True
+        for tab in ("Home", "Stats"):
+            self.draw(8, tab)
+            cards = [w for w in self.app.page.children[::-1] if isinstance(w, components.Card)]
+            self.assertIn("Emergency-free streak", labels(cards[-1]), tab)
+        self.draw(8, "Home")
+        children = self.app.page.children[::-1]
+        ring = next(i for i, w in enumerate(children) if isinstance(w, components.Ring))
+        streak = max(i for i, w in enumerate(children) if "Emergency-free streak" in labels(w))
+        self.assertLess(ring, 4)  # near the top, under the clock and the status card
+        self.assertEqual(streak, len(children) - 1)
+
+    def test_ring_stays_centred_when_its_row_moves_or_resizes(self):
+        ring = components.Ring(self.app.t, 7, 10)
+        holder = FloatLayout()  # a row that does not move it for us, so only the ring's own bindings count
+        holder.add_widget(ring)
+        Window.add_widget(holder)
+        self.addCleanup(Window.remove_widget, holder)
+
+        def bounds(line):  # Kivy cannot read a circle back, so measure the points it produced
+            xs, ys = line.points[0::2], line.points[1::2]
+            return (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, (max(xs) - min(xs)) / 2
+        for size in ((328, 180), (260, 180), (640, 300)):
+            ring.size_hint = (None, None)
+            ring.pos, ring.size = (13, 77), size
+            for _ in range(3):
+                EventLoop.idle()
+            cx, cy, radius = bounds(ring.track)
+            self.assertAlmostEqual(cx, 13 + size[0] / 2, delta=1)
+            self.assertAlmostEqual(cy, 77 + size[1] / 2, delta=1)
+            self.assertLessEqual(2 * radius, min(size))  # never wider than the row, so never off screen
+            self.assertAlmostEqual(bounds(ring.arc)[0], cx, delta=ring.STROKE)
+            inner = ring.children[0]
+            self.assertAlmostEqual(inner.center_x, cx, delta=1)
+            self.assertAlmostEqual(inner.center_y, cy, delta=1)
+
+    def test_replies_redraw_once_and_only_when_something_shown_changed(self):
+        self.draw(8, "Home")
+        drawn = []
+        with patch.object(self.app, "draw", side_effect=lambda *a, **k: drawn.append(1)):
+            self.app.state["nowEpoch"] += 5  # time alone ticks without changing the screen
+            self.app.state["heartbeatAge"] = 123
+            self.app.request_draw()
+            EventLoop.idle()
+            self.assertEqual(drawn, [])
+            self.app.state["remaining"] -= 1  # a real change; three replies in one frame still draw once
+            for _ in range(3):
+                self.app.request_draw()
+            EventLoop.idle()
+            self.assertEqual(len(drawn), 1)
+            self.app.paused = True  # in the background nothing is built
+            self.app.state["remaining"] -= 1
+            self.app.request_draw()
+            EventLoop.idle()
+            self.assertEqual(len(drawn), 1)
+            self.app.paused = False
 
     def test_empty_feedback_does_not_reserve_header_space(self):
         self.draw(8, "Home")

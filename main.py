@@ -143,7 +143,7 @@ class NoDoomScrollApp(Shell):
         if method == "health" and previous_health == tuple(
                 self.state.get(key) for key in health_keys):
             return
-        self.draw()
+        self.request_draw()
 
     def send(self, method, arg=None, **extras):
         self.call(method, arg, **extras)
@@ -152,7 +152,7 @@ class NoDoomScrollApp(Shell):
         was_protected = self.state.get("protected", False)
         self.state["protected"] = self.current_protection()
         if was_protected != self.state["protected"]:
-            self.draw()
+            self.request_draw()
         self.call("health")
 
     def health_age(self):
@@ -174,9 +174,17 @@ class NoDoomScrollApp(Shell):
         self.draw()
 
     def motion(self):
-        Global = autoclass("android.provider.Settings$Global")
-        resolver = Activity.mActivity.getContentResolver()
-        return Global.getFloat(resolver, Global.ANIMATOR_DURATION_SCALE, 1.0) > 0
+        """Looking up the Settings class by reflection is slow, so it is read once a minute, not on every redraw."""
+        now = time.monotonic()
+        if now - getattr(self, "motion_read", -1e9) >= 60:
+            try:
+                Global = autoclass("android.provider.Settings$Global")
+                resolver = Activity.mActivity.getContentResolver()
+                self.motion_on = Global.getFloat(resolver, Global.ANIMATOR_DURATION_SCALE, 1.0) > 0
+            except Exception:
+                self.motion_on = True
+            self.motion_read = now
+        return self.motion_on
 
     def maker(self):
         return autoclass("android.os.Build").MANUFACTURER.lower()

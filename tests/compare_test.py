@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from ui.compare import (history, weeks, by_app, daily, summary, nudge, app_nudges,
-                        quiet_streaks, emergency_free)
+                        quiet_streaks, emergency_free, milestone)
 
 start = date(2026, 1, 1)
 data = {(start + timedelta(i), "millis"): (60 if i < 7 else 30) * 60000 for i in range(21)}
@@ -45,3 +45,11 @@ assert quiet_streaks(rows, ["com.ig"], date(2026, 1, 18), "2026-01-08") == [("co
 assert emergency_free(rows, date(2026, 1, 18), "2026-01-08") == (3, 3)
 assert emergency_free(rows, date(2026, 1, 18), "") == (0, 0)
 print("compare: 22 checks passed")
+
+# Streak goals never run out, and the previous goal is always below the current count.
+assert milestone(0) == (0, 1) and milestone(2) == (1, 3) and milestone(7) == (7, 14)
+assert milestone(365) == (365, 400) and milestone(1000) == (1000, 1100)
+for n in range(0, 3000):
+    low, high = milestone(n)
+    assert low <= n < high, n
+print("streak goals ok")

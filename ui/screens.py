@@ -220,6 +220,7 @@ def home(app, page):
         card.add_widget(c.text(t, f"Until then, loosening changes apply at once. Strict from {s['trial']}.",
                                "caption", "muted"))
         page.add_widget(card)
+    page.add_widget(c.Ring(t, s["remaining"], s["budget"]))
     known = apps(s)
     card = c.Card(t)
     big = c.text(t, "", "timer", bold=True)
@@ -264,10 +265,6 @@ def home(app, page):
     card.add_widget(c.text(t, f"Apps protected: {len(s['selected'])}. App-specific windows appear in Schedule.",
                            "caption", "muted"))
     page.add_widget(card)
-    if s["activated"] and getattr(app, "history_ready", False):
-        streak, best = emergency_free(s["stats"], date.fromisoformat(s["today"]), s["activated"])
-        page.add_widget(c.streak_card(t, streak, best))
-    page.add_widget(c.Ring(t, s["remaining"], s["budget"]))
     pool_list = pools(s)
     if pool_list:
         card = c.Card(t, "raised")
@@ -300,6 +297,9 @@ def home(app, page):
     else:
         page.add_widget(c.text(t, "Protect at least one app to use Restrict me now.", "caption", "muted"))
     pending(app, page)
+    if s["activated"] and getattr(app, "history_ready", False):  # always the last thing on Home
+        streak, best = emergency_free(s["stats"], date.fromisoformat(s["today"]), s["activated"])
+        page.add_widget(c.streak_card(t, streak, best))
 
 
 def app_list(app, page):
@@ -933,7 +933,6 @@ def stats(app, page):
         gaps = dict(line.split("\t") for line in s.get("gaps", []))
         card = c.Card(t)
         card.add_widget(c.text(t, "Quiet streaks", "section", bold=True))
-        page.add_widget(c.streak_card(t, free_now, free_best))
         for package, cur, best in streaks:
             name = known.get(package, (package,))[0]
             card.add_widget(c.text(t, f"{name}: {cur} day{'s' if cur != 1 else ''} without opening · longest {best}",
@@ -957,6 +956,8 @@ def stats(app, page):
     if not weekly:
         card.add_widget(c.text(t, "The first average appears tomorrow.", color="muted"))
     page.add_widget(card)
+    if s["activated"]:  # the streak is always last
+        page.add_widget(c.streak_card(t, free_now, free_best))
 
 
 MAKERS = {"xiaomi": "In App info, turn on Autostart and set Battery saver to No restrictions.",
