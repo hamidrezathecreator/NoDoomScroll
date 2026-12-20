@@ -9,6 +9,7 @@ import android.widget.*;
 import java.time.*;
 import java.util.*;
 import org.nodoomscroll.core.Engine.Decision;
+import org.nodoomscroll.core.Gate;
 import org.nodoomscroll.core.DiagnosticLog.Event;
 
 public class BlockerService extends AccessibilityService {
@@ -28,7 +29,11 @@ public class BlockerService extends AccessibilityService {
     private record WindowSnapshot(Set<String> visible, String pipApp, Rect pipBounds, String focused, long observed) { }
     private volatile boolean running;
     private volatile long session;
-    private final java.util.concurrent.atomic.AtomicBoolean evalQueued = new java.util.concurrent.atomic.AtomicBoolean();
+    /** One window read at a time. It reopens by itself if a read is lost, so enforcement cannot go quiet. */
+    private final Gate windowGate = new Gate(10_000);
+    private volatile long connectedAt;
+    /** The connected service, so a health check can ask it for a fresh look. Null while disconnected. */
+    private static volatile BlockerService live;
     private Core core;
     private LinearLayout overlay, actions;
     private TextView info, countdown, facts;
@@ -45,19 +50,30 @@ public class BlockerService extends AccessibilityService {
     private boolean cooldownShown;
     private Typeface regularFace, semiBoldFace;
 
-    private final Runnable tick = new Runnable() {
+    /**
+     * One loop per connection. A loop left over from an earlier connection ends itself the first time
+     * it runs, so reconnecting never leaves two loops evaluating side by side.
+     */
+    private final class Tick implements Runnable {
+        private final long token;
+
+        Tick(long token) {
+            this.token = token;
+        }
+
         @Override
         public void run() {
-            if (!running) return;
+            if (!running || !Health.status.current(token)) return;
             handler.postDelayed(this, 1000);
             safely(() -> {
                 if (core == null) core = Core.get(BlockerService.this);
-                if (!running) return;
-                requestWindows();
-                check(session);
+                if (!running || !Health.status.current(token)) return;
+                // The check runs when the window read finishes. Only while a read is still in flight is
+                // the last snapshot checked here, so one left over from before a sleep is never judged.
+                if (!requestWindows()) check(token);
             });
         }
-    };
+    }
 
     @Override
     public void onCreate() {
@@ -72,47 +88,81 @@ public class BlockerService extends AccessibilityService {
 
     @Override
     protected void onServiceConnected() {
-        if (running) return;
-        session = Health.status.connect(SystemClock.elapsedRealtime());
-        running = true;
-        handler.post(() -> {
-            Diagnostics.record(this, Event.CONNECTED, null);
-            safely(() -> Health.connected(this));
-        });
-        handler.post(tick);
+        // An exception out of any callback here gets the service dropped by Android, so none may escape.
+        try {
+            super.onServiceConnected();
+            // A second connection on the same instance replaces the first instead of being ignored.
+            // Its new session number ends every loop and read of the old one.
+            windowGate.reset();
+            windowSnapshot = null;
+            windowPackages.clear();
+            long now = SystemClock.elapsedRealtime();
+            connectedAt = now;
+            long token = Health.status.connect(now);
+            session = token;
+            running = true;
+            live = this;
+            handler.post(() -> {
+                Diagnostics.record(this, Event.CONNECTED, null);
+                safely(() -> Health.connected(this));
+            });
+            handler.post(new Tick(token));
+        } catch (RuntimeException failure) {
+            Diagnostics.record(this, Event.EVALUATION_FAILED, failure);
+            android.util.Log.e("NoDoomScroll", "service connect failed", failure);
+        }
     }
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-                && event.getPackageName() != null && event.getWindowId() >= 0)
-            windowPackages.put(event.getWindowId(), event.getPackageName().toString());
-        requestWindows();
+        try {
+            if (event != null && event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                    && event.getPackageName() != null && event.getWindowId() >= 0)
+                windowPackages.put(event.getWindowId(), event.getPackageName().toString());
+            requestWindows();
+        } catch (RuntimeException failure) {
+            Diagnostics.record(this, Event.EVALUATION_FAILED, failure);
+        }
     }
 
+    /**
+     * Android calls this when something else takes over feedback. The connection is intact, so it is
+     * neither a failure nor a reason to uncover a blocked app. The windows are simply read again.
+     */
     @Override
     public void onInterrupt() {
-        Health.status.failed(session);
         handler.post(() -> {
             Diagnostics.record(this, Event.INTERRUPTED, null);
-            if (core != null) synchronized (core) {
-                safely(this::cancelWait);
-                hide();
-                removePip();
-            }
             requestWindows();
         });
     }
 
+    /** Asks the connected service, if any, to read the windows again now. */
+    static void refresh() {
+        BlockerService service = live;
+        if (service == null) return;
+        try {
+            service.requestWindows();
+        } catch (RuntimeException ignored) { }
+    }
+
     @Override
     public boolean onUnbind(android.content.Intent intent) {
-        stop(false);
+        try {
+            stop(false);
+        } catch (RuntimeException failure) {
+            android.util.Log.e("NoDoomScroll", "unbind cleanup failed", failure);
+        }
         return super.onUnbind(intent);
     }
 
     @Override
     public void onDestroy() {
-        stop(true);
+        try {
+            stop(true);
+        } catch (RuntimeException failure) {
+            android.util.Log.e("NoDoomScroll", "destroy cleanup failed", failure);
+        }
         super.onDestroy();
     }
 
@@ -120,7 +170,8 @@ public class BlockerService extends AccessibilityService {
         running = false;
         long stopped = session;
         Health.status.disconnect(stopped);
-        evalQueued.set(false);
+        if (live == this) live = null;
+        windowGate.reset();
         windowSnapshot = null;
         windowPackages.clear();
         windowHandler.removeCallbacksAndMessages(null);
@@ -142,6 +193,8 @@ public class BlockerService extends AccessibilityService {
                         }
                     }
                 }
+            } catch (RuntimeException | LinkageError failure) { // uncaught here would end the whole process
+                android.util.Log.e("NoDoomScroll", "disconnect cleanup failed", failure);
             } finally {
                 if (Health.status.latest(stopped) && !running) {
                     hide();
@@ -157,6 +210,8 @@ public class BlockerService extends AccessibilityService {
 
     private void check(long token) {
         if (!running || !Health.status.current(token)) return;
+        // Right after connecting the first window read is still on its way. That is starting up, not a failure.
+        if (windowSnapshot == null && SystemClock.elapsedRealtime() - connectedAt < 3000) return;
         try {
             if (evaluate()) {
                 if (Health.status.succeeded(token, SystemClock.elapsedRealtime())) {
@@ -171,7 +226,7 @@ public class BlockerService extends AccessibilityService {
                 Health.status.failed(token);
                 Diagnostics.record(this, Event.WINDOWS_UNAVAILABLE, null);
             }
-        } catch (RuntimeException failure) {
+        } catch (RuntimeException | LinkageError failure) {
             Health.status.failed(token);
             Diagnostics.record(this, Event.EVALUATION_FAILED, failure);
             android.util.Log.e("NoDoomScroll", "enforcement check failed", failure);
@@ -181,7 +236,7 @@ public class BlockerService extends AccessibilityService {
     private void safely(Runnable work) {
         try {
             work.run();
-        } catch (RuntimeException x) { // the message only; never screen content
+        } catch (RuntimeException | LinkageError x) { // the message only; never screen content
             Health.status.failed(session);
             Diagnostics.record(this, Event.EVALUATION_FAILED, x);
             android.util.Log.e("NoDoomScroll", "enforcement step failed", x);
@@ -310,10 +365,13 @@ public class BlockerService extends AccessibilityService {
         }
     }
 
-    private void requestWindows() {
-        if (!running || !evalQueued.compareAndSet(false, true)) return;
+    /** Queues a window read unless one is already in progress. True if one was queued. */
+    private boolean requestWindows() {
+        if (!running) return false;
+        long ticket = windowGate.enter(SystemClock.elapsedRealtime());
+        if (ticket == 0) return false;
         long token = session;
-        windowHandler.postDelayed(() -> {
+        boolean queued = windowHandler.postDelayed(() -> {
             try {
                 Set<String> visible = new LinkedHashSet<>();
                 Set<Integer> present = new HashSet<>();
@@ -355,16 +413,18 @@ public class BlockerService extends AccessibilityService {
                         if (core != null) safely(() -> check(token));
                     });
                 }
-            } catch (RuntimeException failure) {
+            } catch (RuntimeException | LinkageError failure) {
                 if (Health.status.current(token)) {
                     windowSnapshot = null;
                     Health.status.failed(token);
                 }
                 Diagnostics.record(this, Event.WINDOWS_UNAVAILABLE, failure);
             } finally {
-                if (Health.status.current(token)) evalQueued.set(false);
+                windowGate.leave(ticket);
             }
         }, 100);
+        if (!queued) windowGate.leave(ticket); // the thread is stopping
+        return queued;
     }
 
     private void coverPip(String app, Rect r) {
@@ -432,8 +492,12 @@ public class BlockerService extends AccessibilityService {
         }
         long token = session;
         new Handler(Looper.getMainLooper()).post(() -> {
-            if (running && Health.status.current(token)) Toast.makeText(this,
-                    "Access ends in under a minute. Time to wrap up.", Toast.LENGTH_LONG).show();
+            try { // this runs on the main thread: an exception here would end the process and the connection
+                if (running && Health.status.current(token)) Toast.makeText(this,
+                        "Access ends in under a minute. Time to wrap up.", Toast.LENGTH_LONG).show();
+            } catch (RuntimeException failure) {
+                android.util.Log.w("NoDoomScroll", "Reminder toast could not display", failure);
+            }
         });
     }
 

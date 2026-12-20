@@ -47,6 +47,37 @@ public final class ReliabilityTest {
         check("late check cannot reconnect service", !status.succeeded(second, 20_011));
     }
 
+    private static void gate() {
+        Gate gate = new Gate(10_000);
+        long first = gate.enter(0);
+        check("gate admits the first caller", first != 0);
+        check("gate refuses a second caller while busy", gate.enter(5_000) == 0 && gate.busy(5_000));
+        gate.leave(first);
+        check("gate reopens when the job finishes", !gate.busy(5_001));
+        long second = gate.enter(5_001);
+        check("gate admits again with a new ticket", second != 0 && second != first);
+        check("a lost job reopens the gate after the expiry", gate.enter(5_001 + 10_000) != 0);
+
+        Gate lostRead = new Gate(10_000);
+        long lost = lostRead.enter(0);
+        long replacement = lostRead.enter(10_000);
+        check("replacement runs once the lost job has expired", replacement != 0 && replacement != lost);
+        lostRead.leave(lost);
+        check("a late finisher cannot release a newer holder", lostRead.busy(10_001));
+        lostRead.leave(replacement);
+        check("the holder releases its own hold", !lostRead.busy(10_002));
+
+        Gate reset = new Gate(10_000);
+        long before = reset.enter(0);
+        reset.reset();
+        check("reset drops the hold", !reset.busy(1));
+        long after = reset.enter(1);
+        reset.leave(before);
+        check("tickets from before a reset release nothing", after != 0 && reset.busy(2));
+        reset.leave(0);
+        check("ticket zero releases nothing", reset.busy(3));
+    }
+
     private static void diagnostics() {
         DiagnosticLog log = new DiagnosticLog("broken\nnot-a-date CONNECTED -\n"
                 + "2026-12-20T00:00:00Z UNKNOWN private\n2026-12-20T00:00:00Z CONNECTED screen content");
@@ -162,6 +193,7 @@ public final class ReliabilityTest {
 
     public static void main(String[] args) throws Exception {
         status();
+        gate();
         diagnostics();
         persistence();
         System.out.println("Reliability: " + checks + " checks passed");

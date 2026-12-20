@@ -231,6 +231,9 @@ public class Bridge extends ContentProvider {
     }
 
     private Bundle health() {
+        try {
+            Health.ensureScheduled(getContext());
+        } catch (RuntimeException ignored) { } // reporting health must not depend on arming the alarm
         long observed = SystemClock.elapsedRealtime();
         boolean enabled = Health.enabled(getContext());
         var status = Health.status.snapshot(observed, enabled);

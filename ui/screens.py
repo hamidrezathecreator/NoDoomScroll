@@ -1018,7 +1018,9 @@ def settings(app, page):
                         "clear this app’s data in App info. History is lost.", "error"))
     page.add_widget(c.state_card(t, "Keep it running", MAKERS.get(
         app.maker(), "Some phones stop background apps. Set battery use to unrestricted.")
-        + " Menu names vary by model."))
+        + " Also turn off \u201cPause app activity if unused\u201d in App info, or Android can switch the "
+        "service off after a long time. Menu names vary by model."))
+    page.add_widget(c.button(t, "App info", "secondary", app.open_app_info))
     page.add_widget(c.button(t, "Battery settings", "secondary", app.open_battery))
     page.add_widget(c.button(t, "Accessibility settings", "secondary", app.open_accessibility))
     page.add_widget(c.button(t, "Refresh connection", "secondary", app.retry_connection))

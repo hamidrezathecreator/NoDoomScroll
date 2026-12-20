@@ -1,3 +1,34 @@
+# Accessibility service stays connected (20 Dec 2026)
+
+Causes found by reading the code, and what changed. Nothing here has run on a phone.
+
+- **Loops could multiply.** The 1-second loop re-queued itself before checking whether the service was
+  still running, so a reconnect during a pass left the old loop alive next to the new one. Each loop now
+  belongs to one connection (its session number) and ends itself when that connection is replaced.
+- **A second connection was ignored.** `onServiceConnected` returned early if the service still looked
+  running. It now replaces the old session, whose loops and window reads then stop.
+- **One lost window read silenced enforcement.** Reads were gated by a flag that was only cleared by the
+  read itself. `core.Gate` replaces it: it reopens after 10 seconds, and a late finisher cannot release a
+  newer read's hold.
+- **False failures.** Every connect, and every wake from deep sleep, judged a missing or stale window
+  snapshot before the new read had finished, so health flipped to "error" and logged a recovery. The
+  loop now lets the read finish and checks afterwards; a short grace covers the first read.
+- **`onInterrupt` was treated as a failure and uncovered blocked apps.** It is a feedback callback, not a
+  disconnect. It now only re-reads the windows.
+- **Health warning after sleep.** The check used a non-waking hourly alarm, so it fired the instant the
+  phone woke, when the heartbeat is always old, and could warn "not protecting you" about a healthy
+  service. It is now a 15-minute waking alarm and `Health.responding` waits up to 6 seconds, asking the
+  live service for a fresh read, before warning. This also removes the warning flash after boot. The
+  alarm is re-armed when the app asks for health, so a force stop no longer leaves it unarmed.
+- **Crash paths in the service process.** An uncaught exception on any thread ends the process and with
+  it the connection. Callbacks now catch exceptions (and `LinkageError`), including the disconnect cleanup,
+  the reminder toast on the main thread, and the emergency receiver's worker.
+- **Settings:** "App info" button and a note about "Pause app activity if unused", which can switch
+  the service off on Android 11+.
+
+Deliberately not done: re-enabling the service from the app. That needs the adb-only
+WRITE_SECURE_SETTINGS permission and would fight a user who turns the service off on purpose.
+
 # Polish and interruption recovery (20 Dec 2026)
 
 - Keep Kivy alive when Android pauses it for a call. Suspend UI polling while paused and refresh health

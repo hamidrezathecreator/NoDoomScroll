@@ -74,6 +74,21 @@ Devices: Android 10, 13, 15, 16, 17, Samsung, Xiaomi: none recorded.
   responsive and recovers when the service reconnects. Confirm failed app-list loads retry as well.
 - No APK build, device run, or ANR/crash log from the affected phone was available for these fixes.
 
+## Accessibility connection checks (20 Dec 2026)
+Automated: 11 new gate checks in ReliabilityTest; all Java compiles against the Android API (33 stubs);
+Kivy smoke tests pass at 1x and 1.3x text. The service's threading itself is not unit-tested.
+On a phone, with one unimportant protected app and Settings > Health open:
+1. Switch the service off and on five times quickly. Health must settle on "responding" each time, and
+   the diagnostic report must show CONNECTED/DISCONNECTED pairs, not repeated WINDOWS_UNAVAILABLE.
+2. Lock the screen for 10+ minutes, wake it. No "not protecting you" notification; Health is current
+   within a few seconds.
+3. Reboot with protection on. No warning notification flashes; the service connects on its own.
+4. `adb shell am kill org.nodoomscroll:enforcement`. The service must reconnect and block again.
+5. Open the protected app while Talkback or another accessibility feature is toggled: the block screen
+   must stay up.
+6. Force stop, open the app, then check `adb shell dumpsys alarm | grep nodoomscroll` shows the check.
+7. Leave the phone idle overnight on Samsung/Xiaomi: record whether the service is still connected.
+
 ## Repeatable release matrix
 Record the commit, app version, APK/signing identity, date, phone model, Android version, result,
 and diagnostic report for each run. Desktop and portable checks do not complete these device gates.

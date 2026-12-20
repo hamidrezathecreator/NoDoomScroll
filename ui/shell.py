@@ -193,6 +193,9 @@ class Shell(App):
     def open_battery(self):
         pass
 
+    def open_app_info(self):
+        pass
+
     def ask_notifications(self):
         pass
 

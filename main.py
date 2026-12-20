@@ -185,6 +185,11 @@ class NoDoomScrollApp(Shell):
         Activity.mActivity.startActivity(
             Intent(AndroidSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
 
+    def open_app_info(self):  # battery and "Pause app activity if unused" are both reached from here
+        intent = Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS)
+        intent.setData(Uri.fromParts("package", Activity.mActivity.getPackageName(), None))
+        Activity.mActivity.startActivity(intent)
+
     def open_accessibility(self):
         Activity.mActivity.startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS))
 

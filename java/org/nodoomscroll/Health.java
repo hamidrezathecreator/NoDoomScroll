@@ -31,19 +31,64 @@ public class Health extends BroadcastReceiver {
     }
 
     private static final String CHECK = "org.nodoomscroll.CHECK";
+    private static final long INTERVAL = AlarmManager.INTERVAL_FIFTEEN_MINUTES;
+    private static long ensured;
 
-    /** Clears the warning and arms an hourly check. Force stop removes the alarm. */
+    /** Clears the warning and arms the periodic check. Force stop removes the alarm. */
     static void connected(Context c) {
         ((NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE)).cancel(1);
         schedule(c);
     }
 
+    private static PendingIntent checkIntent(Context c, int flags) {
+        return PendingIntent.getBroadcast(c, 1, new Intent(c, Health.class).setAction(CHECK),
+                flags | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    /** Wakes the phone, inexactly, so a service that Android dropped is noticed while the phone idles. */
     private static void schedule(Context c) {
-        PendingIntent check = PendingIntent.getBroadcast(c, 1,
-                new Intent(c, Health.class).setAction(CHECK), PendingIntent.FLAG_IMMUTABLE);
         ((AlarmManager) c.getSystemService(Context.ALARM_SERVICE)).setInexactRepeating(
-                AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + AlarmManager.INTERVAL_HOUR,
-                AlarmManager.INTERVAL_HOUR, check);
+                AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + INTERVAL, INTERVAL,
+                checkIntent(c, 0));
+    }
+
+    /**
+     * Arms the check if it is missing, for example after a force stop, without pushing an armed alarm
+     * back. Called whenever the app asks for health, at most every ten minutes.
+     */
+    static synchronized void ensureScheduled(Context c) {
+        long now = SystemClock.elapsedRealtime();
+        if (ensured != 0 && now - ensured < 600_000) return;
+        ensured = now;
+        if (checkIntent(c, PendingIntent.FLAG_NO_CREATE) == null) schedule(c);
+    }
+
+    /**
+     * Whether protection is really running. A phone that slept has an old heartbeat although the service
+     * is fine, and just after boot the service may not have connected yet. A bad reading therefore gets a
+     * short chance to correct itself, and the service is asked for a fresh look, before anyone is warned.
+     * Never call this while holding the core lock: the service needs that lock to answer.
+     */
+    static boolean responding(Context c, long waitMillis) {
+        long end = SystemClock.elapsedRealtime() + waitMillis;
+        boolean asked = false;
+        while (true) {
+            long now = SystemClock.elapsedRealtime();
+            boolean on = enabled(c);
+            ServiceStatus.Snapshot reading = status.snapshot(now, on);
+            if (reading.healthy()) return true;
+            if (!on || now >= end) return false; // switched off, or still bad after waiting
+            if (reading.connected() && !asked) {
+                BlockerService.refresh();
+                asked = true;
+            }
+            try {
+                Thread.sleep(250);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
     }
 
     /** API 36+. False where the API is missing. */
@@ -84,14 +129,19 @@ public class Health extends BroadcastReceiver {
             try {
                 schedule(c);
                 Core core = Core.get(c);
+                boolean wanted, faulted;
                 synchronized (core) {
                     core.now();
                     core.save();
-                    if ((core.engine.settings.on() || core.engine.isLocked(core.now(), java.time.ZoneId.systemDefault()))
-                            && (!status.snapshot(SystemClock.elapsedRealtime(), enabled(c)).healthy()
-                            || core.engine.faulted)) warn(c);
+                    wanted = core.engine.settings.on()
+                            || core.engine.isLocked(core.now(), java.time.ZoneId.systemDefault());
+                    faulted = core.engine.faulted;
                 }
-            } catch (RuntimeException failure) {
+                if (wanted) {
+                    if (faulted || !responding(c, 6000)) warn(c);
+                    else ((NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE)).cancel(1);
+                }
+            } catch (RuntimeException | LinkageError failure) {
                 Diagnostics.record(c, Event.HEALTH_FAILED, failure);
                 android.util.Log.e("NoDoomScroll", "health check failed", failure);
             } finally {
