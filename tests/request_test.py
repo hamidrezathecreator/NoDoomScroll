@@ -104,12 +104,16 @@ class PlatformTest(unittest.TestCase):
     def setUp(self):
         self.callbacks = Queue()
         modules = {name: types.ModuleType(name) for name in
-                   ("android", "android.permissions", "jnius", "kivy", "kivy.clock", "ui.shell")}
+                   ("android", "android.permissions", "jnius", "kivy", "kivy.base", "kivy.clock", "kivy.logger",
+                    "ui.shell")}
         modules["android.permissions"].Permission = object
         modules["android.permissions"].request_permissions = Mock()
         modules["jnius"].autoclass = lambda name: object
         modules["kivy.clock"].Clock = types.SimpleNamespace(
             schedule_once=lambda callback: self.callbacks.put(callback))
+        modules["kivy.base"].ExceptionHandler = object
+        modules["kivy.base"].ExceptionManager = types.SimpleNamespace(PASS="pass", add_handler=Mock())
+        modules["kivy.logger"].Logger = Mock()
         modules["ui.shell"].Shell = object
         modules["ui.shell"].EMPTY = {}
         spec = importlib.util.spec_from_file_location("nds_platform_test", ROOT / "main.py")
@@ -129,6 +133,34 @@ class PlatformTest(unittest.TestCase):
 
     def complete(self):
         self.callbacks.get(timeout=3)(0)
+
+    def test_a_dead_service_process_cannot_take_the_app_with_it(self):
+        """call() on a stable provider kills the caller when the provider's process dies; the client must be unstable."""
+        client = Mock()
+        client.call.side_effect = RuntimeError("DeadObjectException")
+        resolver = Mock()
+        resolver.acquireUnstableContentProviderClient.return_value = client
+        self.module.Activity = types.SimpleNamespace(mActivity=Mock(getContentResolver=Mock(return_value=resolver)))
+        self.module.Bundle = Mock()
+        self.module.Uri = Mock()
+        with self.assertRaises(RuntimeError):
+            self.app.request("state", None, {})
+        resolver.acquireUnstableContentProviderClient.assert_called_once()
+        resolver.call.assert_not_called()
+        client.close.assert_called_once()
+
+    def test_a_missing_settings_screen_does_not_crash(self):
+        fallback = Mock()
+        self.module.Activity = types.SimpleNamespace(mActivity=Mock(startActivity=Mock(side_effect=RuntimeError("no activity"))))
+        self.assertFalse(self.app.launch(object(), fallback))
+        fallback.assert_called_once()
+
+    def test_errors_in_a_callback_are_survived(self):
+        handler = self.module.Survive()
+        self.assertEqual(handler.handle_exception(ValueError("x")), "pass")
+
+    def test_enable_is_a_health_request(self):
+        self.assertIn("enable", self.module.HEALTHLIKE)
 
     def test_failure_then_success_recovers_and_keeps_cached_lists(self):
         self.app.request = Mock(side_effect=[RuntimeError("provider died"),
@@ -233,7 +265,8 @@ class PlatformTest(unittest.TestCase):
         reply = types.SimpleNamespace(getBoolean=lambda key: values.get(key, False),
                                       getLong=lambda key: values.get(key, 0),
                                       getString=lambda key: values.get(key))
-        resolver = types.SimpleNamespace(call=lambda *args: reply)
+        client = types.SimpleNamespace(call=lambda *args: reply, close=lambda: None)
+        resolver = types.SimpleNamespace(acquireUnstableContentProviderClient=lambda uri: client)
         self.module.Activity = types.SimpleNamespace(mActivity=types.SimpleNamespace(
             getContentResolver=lambda: resolver))
         self.module.Bundle = object

@@ -30,6 +30,30 @@ public class Health extends BroadcastReceiver {
         return false;
     }
 
+    /**
+     * Switches the accessibility service on without the person opening Settings. Android only allows this
+     * for an app that holds WRITE_SECURE_SETTINGS, which is granted once over adb:
+     * adb shell pm grant org.nodoomscroll android.permission.WRITE_SECURE_SETTINGS
+     * Without that grant this does nothing and the person enables the service by hand, as before.
+     */
+    static boolean autoEnable(Context c) {
+        try {
+            if (enabled(c)) return true;
+            if (c.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) return false;
+            String flat = new ComponentName(c, BlockerService.class).flattenToString();
+            ContentResolver resolver = c.getContentResolver();
+            String on = Secure.getString(resolver, Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            boolean wrote = Secure.putString(resolver, Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                    on == null || on.isEmpty() ? flat : on + ":" + flat);
+            Secure.putInt(resolver, "accessibility_enabled", 1);
+            return wrote && enabled(c);
+        } catch (RuntimeException failure) { // SecurityException if the grant was revoked
+            android.util.Log.w("NoDoomScroll", "auto-enable not possible", failure);
+            return false;
+        }
+    }
+
     private static final String CHECK = "org.nodoomscroll.CHECK";
     private static final long INTERVAL = AlarmManager.INTERVAL_FIFTEEN_MINUTES;
     private static long ensured;
@@ -138,6 +162,7 @@ public class Health extends BroadcastReceiver {
                     faulted = core.engine.faulted;
                 }
                 if (wanted) {
+                    autoEnable(c); // after a reboot or update, bring the service back if the phone lets us
                     if (faulted || !responding(c, 6000)) warn(c);
                     else ((NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE)).cancel(1);
                 }

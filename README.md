@@ -70,6 +70,21 @@ the last unsaved samples; time while the service is stopped is not counted. Exis
 state is migrated on load. Older app versions cannot read the new version 4 state; do not downgrade
 an installation with active settings.
 
+## Auto-enable and crash fixes (version 0.0.4)
+Android never lets an app switch on its own accessibility service unless it holds WRITE_SECURE_SETTINGS,
+which only adb can grant. Grant it once after installing:
+
+    adb shell pm grant org.nodoomscroll android.permission.WRITE_SECURE_SETTINGS
+
+With that grant the service is switched on when the app opens or resumes, after a reboot or an update, and
+at the setup step. Without it nothing changes except that "Open Accessibility settings" now jumps straight to
+NoDoomScroll's entry. Turning the service off by hand still works; it comes back the next time the app opens
+or the phone restarts while protection is on.
+
+Crash fixes: the UI now talks to the enforcement process through an unstable provider client, so Android
+killing that process no longer kills the UI with it. Opening a settings screen the phone does not have
+falls back instead of raising. Any other error inside a screen or callback is logged and survived.
+
 ## Build
 See BUILD.md (GitHub Actions needs no installs). On Linux or WSL with JDK 17:
     pip install buildozer==1.6.0 cython

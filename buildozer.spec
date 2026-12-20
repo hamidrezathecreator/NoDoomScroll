@@ -6,7 +6,7 @@ source.dir = .
 source.include_exts = py,otf,txt,json,png
 source.exclude_patterns = gallery*
 source.exclude_dirs = shots,tools,java,res,bin,tests
-version = 0.0.3
+version = 0.0.4
 requirements = python3,kivy==2.3.1,pyjnius
 orientation = portrait
 icon.filename = %(source.dir)s/icons/icon.png
@@ -20,7 +20,7 @@ android.minapi = 29
 android.ndk_api = 29
 android.ndk = 28c
 android.archs = arm64-v8a
-android.permissions = RECEIVE_BOOT_COMPLETED,POST_NOTIFICATIONS,android.permission.QUERY_ADVANCED_PROTECTION_MODE
+android.permissions = RECEIVE_BOOT_COMPLETED,POST_NOTIFICATIONS,android.permission.QUERY_ADVANCED_PROTECTION_MODE,android.permission.WRITE_SECURE_SETTINGS
 android.allow_backup = False
 android.add_src = java
 android.release_artifact = apk

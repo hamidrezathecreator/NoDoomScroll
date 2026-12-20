@@ -42,6 +42,10 @@ public class Bridge extends ContentProvider {
 
     private Bundle dispatch(String method, String arg, Bundle in) {
         if (method.equals("health")) return health();
+        if (method.equals("enable")) {
+            Health.autoEnable(getContext());
+            return health();
+        }
         if (method.equals("diagnostics")) {
             Bundle out = health();
             out.putString("report", Diagnostics.report(getContext()));

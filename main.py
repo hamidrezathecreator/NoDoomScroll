@@ -4,7 +4,9 @@ from queue import Full
 
 from android.permissions import Permission, request_permissions
 from jnius import autoclass
+from kivy.base import ExceptionHandler, ExceptionManager
 from kivy.clock import Clock
+from kivy.logger import Logger
 
 from ui.shell import EMPTY, Shell
 from ui.requests import RequestQueue
@@ -16,6 +18,20 @@ Uri = autoclass("android.net.Uri")
 Intent = autoclass("android.content.Intent")
 AndroidSettings = autoclass("android.provider.Settings")
 SystemClock = autoclass("android.os.SystemClock")
+
+AUTHORITY = "content://org.nodoomscroll.enforcement"
+HEALTHLIKE = ("health", "enable")  # replies that carry service health only, no settings
+
+
+class Survive(ExceptionHandler):
+    """An error in one screen or callback must not close the whole app. It is logged and the app carries on."""
+
+    def handle_exception(self, exception):
+        Logger.exception("NoDoomScroll: error survived: %r", exception)
+        return ExceptionManager.PASS
+
+
+ExceptionManager.add_handler(Survive())
 
 LISTS = ("apps", "browsers", "windows", "selected", "pendingList", "stats", "appLimits",
          "locks", "pools", "gaps")
@@ -38,10 +54,10 @@ class NoDoomScrollApp(Shell):
             self.health_requests = RequestQueue(dispatch)
             self.app_requests = RequestQueue(dispatch)
             self.request_failures = deque(maxlen=16)
-        key = method if method in ("state", "health", "apps", "stats", "diagnostics") else None
+        key = method if method in ("state", "health", "enable", "apps", "stats", "diagnostics") else None
         if method == "diagnostics" and not hasattr(self, "diagnostic_requests"):
             self.diagnostic_requests = RequestQueue(lambda callback: Clock.schedule_once(lambda _dt: callback()))
-        queue = (self.health_requests if method == "health" else self.app_requests if method == "apps" else self.diagnostic_requests
+        queue = (self.health_requests if method in HEALTHLIKE else self.app_requests if method == "apps" else self.diagnostic_requests
                  if method == "diagnostics" else self.requests)
         try:
             queue.submit(key, lambda: self.request(method, arg, extras),
@@ -54,8 +70,15 @@ class NoDoomScrollApp(Shell):
         data = Bundle()
         for key, value in extras.items():
             (data.putString if isinstance(value, str) else data.putInt)(key, value)
-        out = Activity.mActivity.getContentResolver().call(
-            Uri.parse("content://org.nodoomscroll.enforcement"), method, arg, data)
+        # An unstable client: if the :enforcement process dies, this raises an error here instead of
+        # Android killing this (UI) process along with it, which is what a plain call() does.
+        client = Activity.mActivity.getContentResolver().acquireUnstableContentProviderClient(Uri.parse(AUTHORITY))
+        if client is None:
+            raise RuntimeError("service process unavailable")
+        try:
+            out = client.call(method, arg, data)
+        finally:
+            client.close()
         if out is None:
             raise RuntimeError("no reply")
         state = {key: out.getBoolean(key) for key in HEALTH_FLAGS}
@@ -67,7 +90,7 @@ class NoDoomScrollApp(Shell):
             state.update(healthy=False, serviceState="stalled")
         if method == "diagnostics":
             state["report"] = out.getString("report") or ""
-        elif method != "health":
+        elif method not in HEALTHLIKE:
             state.update(self.decode_state(out))
         state["unreachable"] = False
         return state, time.monotonic()
@@ -92,7 +115,9 @@ class NoDoomScrollApp(Shell):
             self.request_failures.append(f"{method}: {type(error).__name__}")
             if method in ("health", "state"):
                 self.state.update(unreachable=True, protected=False)
-            if method not in ("state", "health", "apps", "stats", "diagnostics"):
+            if method == "enable":
+                pass
+            elif method not in ("state", "health", "apps", "stats", "diagnostics"):
                 self.request_error = "Could not confirm this change. Refresh to check whether it was saved before trying again."
             elif method == "apps":
                 self.request_error = "Could not load apps. The app list will retry automatically."
@@ -118,7 +143,7 @@ class NoDoomScrollApp(Shell):
                 self.history_ready = True
             if self.state.get("theme") in ("dark", "light", "forest", "ocean", "amoled"):
                 self.theme = self.state["theme"]
-            if method not in ("state", "health", "diagnostics"):
+            if method not in ("state", "health", "enable", "diagnostics"):
                 self.request_error = ""
             self.state["protected"] = self.current_protection()
             if method == "diagnostics":
@@ -140,7 +165,7 @@ class NoDoomScrollApp(Shell):
             if self.on_apps and method == "change" and arg in ("PROTECT", "UNPROTECT") and not self.state.get("error"):
                 self.on_apps()
                 return
-        if method == "health" and previous_health == tuple(
+        if method in HEALTHLIKE and previous_health == tuple(
                 self.state.get(key) for key in health_keys):
             return
         self.request_draw()
@@ -189,22 +214,47 @@ class NoDoomScrollApp(Shell):
     def maker(self):
         return autoclass("android.os.Build").MANUFACTURER.lower()
 
+    def launch(self, intent, fallback=None):
+        """Settings screens differ between phones. A missing one must not crash the app."""
+        try:
+            Activity.mActivity.startActivity(intent)
+            return True
+        except Exception as failure:
+            Logger.warning("NoDoomScroll: could not open settings: %r", failure)
+            if fallback is not None:
+                fallback()
+            return False
+
     def open_battery(self):
-        Activity.mActivity.startActivity(
-            Intent(AndroidSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        self.launch(Intent(AndroidSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS), self.open_app_info)
 
     def open_app_info(self):  # battery and "Pause app activity if unused" are both reached from here
         intent = Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS)
         intent.setData(Uri.fromParts("package", Activity.mActivity.getPackageName(), None))
-        Activity.mActivity.startActivity(intent)
+        self.launch(intent)
 
     def open_accessibility(self):
-        Activity.mActivity.startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS))
+        """Opens the list with NoDoomScroll highlighted where the phone supports it (one tap, then the switch)."""
+        intent = Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)
+        try:
+            name = autoclass("android.content.ComponentName")(
+                Activity.mActivity.getPackageName(), "org.nodoomscroll.BlockerService").flattenToString()
+            args = Bundle()
+            args.putString(":settings:fragment_args_key", name)
+            intent.putExtra(":settings:fragment_args_key", name)
+            intent.putExtra(":settings:show_fragment_args", args)
+        except Exception:
+            pass
+        self.launch(intent)
 
     def open_notifications(self):
         intent = Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS)
         intent.putExtra("android.provider.extra.APP_PACKAGE", Activity.mActivity.getPackageName())
-        Activity.mActivity.startActivity(intent)
+        self.launch(intent, self.open_app_info)
+
+    def try_enable(self):
+        """Switches the service on by itself when the phone allows it (see README, Auto-enable)."""
+        self.call("enable")
 
     def ask_notifications(self):  # from setup, with a reason shown, not at first launch
         request_permissions([Permission.POST_NOTIFICATIONS], lambda *_: (self.send("state"), self.draw()))
@@ -213,7 +263,11 @@ class NoDoomScrollApp(Shell):
         self.apps_requested_at = time.monotonic()
         self.call("apps")
 
+    def on_start(self):
+        self.try_enable()
+
     def on_resume(self):
+        self.try_enable()
         super().on_resume()
         if time.monotonic() - getattr(self, "apps_requested_at", 0) >= 60:
             self.load_apps()
