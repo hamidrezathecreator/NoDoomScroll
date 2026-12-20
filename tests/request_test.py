@@ -145,17 +145,30 @@ class PlatformTest(unittest.TestCase):
         self.assertEqual(self.app.state["apps"], ["existing"])
         self.assertEqual(self.app.stamp, 12)
 
-    def test_app_list_and_setting_requests_deliver_in_order(self):
-        self.app.request = Mock(side_effect=[(dict(apps=["new"], nowEpoch=45), 1),
-                                            (dict(nowEpoch=46, selected=["new"]), 2)])
-        self.app.call("apps")
-        self.app.call("change", "PROTECT", app="new")
-        self.complete()
+    def test_slow_app_discovery_does_not_delay_changes_or_overwrite_new_state(self):
+        started, release = Event(), Event()
+
+        def request(method, arg, extras):
+            if method == "apps":
+                started.set()
+                if not release.wait(3):
+                    raise TimeoutError("app discovery was not released")
+                return dict(apps=["new"], nowEpoch=45, selected=[], stateObserved=100), 1
+            return dict(nowEpoch=46, selected=["new"], stateObserved=200), 2
+
+        self.app.request = request
+        try:
+            self.app.call("apps")
+            self.assertTrue(started.wait(3))
+            self.app.call("change", "PROTECT", app="new")
+            self.complete()
+            self.assertEqual(self.app.state["selected"], ["new"])
+        finally:
+            release.set()
         self.complete()
         self.assertEqual(self.app.state["apps"], ["new"])
         self.assertEqual(self.app.state["selected"], ["new"])
         self.assertEqual(self.app.state["nowEpoch"], 46)
-        self.assertEqual([call.args[0] for call in self.app.request.call_args_list], ["apps", "change"])
 
     def test_failed_app_list_is_retried_after_state_recovers(self):
         self.app.request = Mock(side_effect=[RuntimeError("provider died"),

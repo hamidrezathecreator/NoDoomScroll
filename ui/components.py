@@ -1,9 +1,14 @@
 """Styled building blocks. Every widget takes its colours from a theme dict."""
+from math import cos, sin, pi
+from pathlib import Path
+
+from kivy.clock import Clock
 from kivy.graphics import Color, Line, RoundedRectangle
 from kivy.metrics import dp
 from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.label import Label
+from kivy.uix.image import Image
 from kivy.uix.textinput import TextInput
 from kivy.uix.widget import Widget
 
@@ -12,7 +17,7 @@ from . import theme as T
 
 def text(t, value, size="body", color="text", bold=False, align="left", **kw):
     label = Label(text=value, font_size=T.SIZE[size], color=t[color], halign=align, valign="middle",
-                  font_name=T.BOLD if bold else T.REGULAR, size_hint_y=None, **kw)
+                  font_name=T.BOLD if bold else T.REGULAR, size_hint_y=None, height=0, **kw)
     label.bind(width=lambda w, v: setattr(w, "text_size", (v, None)),
                texture_size=lambda w, v: setattr(w, "height", v[1]))
     return label
@@ -30,6 +35,83 @@ class Card(BoxLayout):
         super().__init__(orientation="vertical", padding=dp(16), spacing=dp(8), size_hint_y=None, **kw)
         self.bind(minimum_height=self.setter("height"))
         paint(self, t[color], T.CARD_RADIUS)
+
+
+class BrandLoader(BoxLayout):
+    def __init__(self, t, animated=True, title="Getting your apps ready", detail="Just a moment", **kw):
+        super().__init__(orientation="vertical", size_hint_y=None, height=dp(148), spacing=dp(8), **kw)
+        self.t, self.angle, self.animated, self.event = t, 0, animated, None
+        self.mark = Image(source=str(Path(__file__).resolve().parent.parent / "icons/icon.png"),
+                          size_hint=(None, None), size=(dp(88), dp(88)), pos_hint={"center_x": .5})
+        self.add_widget(self.mark)
+        self.add_widget(text(t, title, "section", bold=True, align="center"))
+        self.add_widget(text(t, detail, "caption", "muted", align="center"))
+        self.mark.bind(pos=self.draw, size=self.draw)
+
+    def on_parent(self, _widget, parent):
+        if self.event:
+            self.event.cancel()
+            self.event = None
+        if parent is not None and self.animated:
+            self.event = Clock.schedule_interval(self.advance, 1 / 30)
+
+    def advance(self, dt):
+        if self.get_root_window() is None:
+            self.event = None
+            return False
+        self.angle = (self.angle + dt * 180) % 360
+        self.draw()
+
+    def draw(self, *_):
+        self.mark.canvas.after.clear()
+        with self.mark.canvas.after:
+            Color(*self.t["raised"])
+            Line(circle=(*self.mark.center, dp(43)), width=dp(2))
+            Color(*self.t["accent"])
+            Line(circle=(*self.mark.center, dp(43), self.angle, self.angle + 90), width=dp(2), cap="round")
+
+
+class Medal(Widget):
+    def __init__(self, t, **kw):
+        super().__init__(size_hint=(None, None), size=(dp(52), dp(60)), **kw)
+        self.t = t
+        self.bind(pos=self.draw, size=self.draw)
+
+    def draw(self, *_):
+        self.canvas.clear()
+        center_x, center_y = self.center_x, self.center_y + dp(5)
+        with self.canvas:
+            Color(*self.t["warning"])
+            Line(circle=(center_x, center_y, dp(20)), width=dp(2))
+            points = []
+            for index in range(10):
+                angle = pi / 2 + index * pi / 5
+                radius = dp(11 if index % 2 == 0 else 5)
+                points.extend((center_x + cos(angle) * radius, center_y + sin(angle) * radius))
+            Line(points=points, close=True, width=dp(1.5))
+            Line(points=[center_x - dp(12), center_y - dp(18), center_x - dp(16), self.y + dp(1),
+                         center_x, self.y + dp(7), center_x + dp(16), self.y + dp(1),
+                         center_x + dp(12), center_y - dp(18)], width=dp(2))
+
+
+def streak_card(t, days, best):
+    card = Card(t)
+    header = BoxLayout(size_hint_y=None, height=dp(68), spacing=dp(12))
+    header.add_widget(Medal(t, pos_hint={"center_y": .5}))
+    title = stack(2)
+    title.add_widget(text(t, f"{days} day{'s' if days != 1 else ''}", "timer", "warning", True))
+    title.add_widget(text(t, "Emergency-free streak", "caption", "muted"))
+    header.add_widget(title)
+    card.add_widget(header)
+    progress = BoxLayout(size_hint_y=None, height=dp(8), spacing=dp(5))
+    for index in range(7):
+        mark = Widget()
+        paint(mark, t["success" if index < min(days, 7) else "raised"], 4)
+        progress.add_widget(mark)
+    card.add_widget(progress)
+    card.add_widget(text(t, f"Best: {best} day{'s' if best != 1 else ''} · Every quiet day adds up." if days else
+                         "Your next quiet day is a fresh start.", "caption", "muted"))
+    return card
 
 
 class Tap(ButtonBehavior, BoxLayout):

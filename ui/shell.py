@@ -8,6 +8,7 @@ from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window
 from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.textinput import TextInput
 
 from . import screens
 from .theme import THEMES, THEME_NAMES
@@ -22,7 +23,7 @@ EMPTY = dict(
     nowEpoch=0, closesEpoch=0, nextEpoch=0, restrictEnd=0, sessionEnd=0, trialEpoch=0, cooldownEnd=0,
     protected=False, connected=False, enabled=False, faulted=False, advanced=False, on=False,
     notifications=True, stoic=True, unreachable=False, healthy=False, serviceState="starting",
-    heartbeatAge=-1, healthObserved=-1, reminders=True, theme="dark", lockForever=False, lockScheduled=False)
+    heartbeatAge=-1, healthObserved=-1, stateObserved=0, reminders=True, theme="dark", lockForever=False, lockScheduled=False)
 
 # Deadlines the Home screen counts down to. When one passes, the service is asked what happens next.
 DEADLINES = ("closesEpoch", "nextEpoch", "restrictEnd", "sessionEnd", "trialEpoch", "cooldownEnd")
@@ -42,6 +43,7 @@ class Shell(App):
         self.shown = 30  # rows of the app list on screen; survives redraws so a toggle does not collapse it
         self.pinned = self.footer = self.refresh = self.on_apps = None
         self.live, self.apps_ready, self.ticks = [], False, 0
+        self.history_ready = False
         self.box = BoxLayout()
         Window.softinput_mode = "resize"  # the keyboard shrinks the screen, so a pinned search box stays visible
         self.stamp = time.monotonic()
@@ -49,6 +51,8 @@ class Shell(App):
         self.stamp = time.monotonic()
         self.draw()
         self.load_apps()
+        if self.step >= 8:
+            self.send("stats")
         Window.bind(on_keyboard=self.on_key)
         Clock.schedule_interval(self.tick, 1)
         return self.box
@@ -57,6 +61,11 @@ class Shell(App):
         """Android Back: step back through setup, or to Home, before leaving the app."""
         if key != 27:
             return False
+        for root in Window.children:
+            for widget in root.walk():
+                if isinstance(widget, TextInput) and widget.focus:
+                    widget.focus = False
+                    return True
         if 0 < self.step < 8:
             self.go_step(self.step - 1)
             return True
@@ -65,7 +74,18 @@ class Shell(App):
             return True
         return False
 
-    def draw(self):
+    def draw(self, force=False):
+        where = (self.step, self.tab)
+        if not force and where == self.where and getattr(self, "drawn_theme", None) == self.theme:
+            focused = [widget for root in Window.children for widget in root.walk()
+                       if isinstance(widget, TextInput) and widget.focus]
+            if focused:
+                self.redraw_pending = True
+                for widget in focused:
+                    widget.bind(focus=self.input_blurred)
+                return
+        self.redraw_pending = False
+        self.drawn_theme = self.theme
         self.t = THEMES[self.theme]
         Window.clearcolor = self.t["bg"]
         where = (self.step, self.tab)
@@ -80,6 +100,20 @@ class Shell(App):
             self.page.opacity = 0
             Animation(opacity=1, duration=.18, t="out_quad").start(self.page)
 
+    def input_blurred(self, widget, focused):
+        widget.unbind(focus=self.input_blurred)
+        if not focused and getattr(self, "redraw_pending", False):
+            Clock.schedule_once(lambda _dt: self.draw())
+
+    def on_pause(self):
+        self.paused = True
+        return True
+
+    def on_resume(self):
+        self.paused = False
+        self.poll_health()
+        self.send("state")
+
     # live countdowns -------------------------------------------------------
 
     def now_epoch(self):
@@ -92,6 +126,8 @@ class Shell(App):
         self.live.append((label, fn))
 
     def tick(self, _dt):
+        if getattr(self, "paused", False):
+            return
         self.ticks += 1
         if self.ticks % 5 == 0:
             self.poll_health()
@@ -108,7 +144,7 @@ class Shell(App):
         if passed or self.ticks % 30 == 0:  # something just changed, or a periodic check against the service
             before = tuple(self.state[k] for k in DEADLINES + ("protected", "remaining"))
             self.send("state")
-            if passed or before != tuple(self.state[k] for k in DEADLINES + ("protected", "remaining")):
+            if before != tuple(self.state[k] for k in DEADLINES + ("protected", "remaining")):
                 self.draw()
             return
     # services supplied by the platform layer -------------------------------
@@ -160,12 +196,16 @@ class Shell(App):
     def ask_notifications(self):
         pass
 
+    def open_notifications(self):
+        pass
+
     def load_apps(self):
         """Fetch installed apps. The platform layer does this off the UI thread."""
         self.apps_loaded(self.call("apps"))
 
     def apps_loaded(self, state):
         self.apps_ready = True
+        self.history_ready = True
         for key in ("apps", "browsers", "stats"):
             self.state[key] = state[key]
         if self.on_apps:

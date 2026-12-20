@@ -108,17 +108,36 @@ def stepper(app, title, value, shown, step, low, high, save):
 class Lanes(Widget):
     """Access time on a midnight-to-midnight track, one lane per weekday, with a now mark."""
     def __init__(self, t, wins, days, now=None, **kw):
-        super().__init__(size_hint_y=None, height=dp(20 * len(days)), **kw)
+        super().__init__(size_hint_y=None, height=dp(20 * len(days) + 40), **kw)
         self.t, self.wins, self.days, self.now = t, wins, days, now
+        self.ticks = []
+        for hour in (0, 6, 12, 18, 24):
+            label = c.text(t, f"{hour:02}:00", "caption", "muted", align="center")
+            label.size_hint = (None, None)
+            label.width = dp(42)
+            self.add_widget(label)
+            self.ticks.append(label)
         self.bind(pos=self.draw, size=self.draw)
 
+    def set_now(self, minute):
+        if self.now != minute:
+            self.now = minute
+            self.draw()
+
     def draw(self, *_):
-        self.canvas.clear()
-        with self.canvas:
+        self.canvas.before.clear()
+        for index, label in enumerate(self.ticks):
+            label.x = min(self.right - label.width, max(self.x, self.x + self.width * index / 4 - label.width / 2))
+            label.y = self.y
+        with self.canvas.before:
             for lane, day in enumerate(self.days):
                 y = self.top - dp(20) * (lane + 1) + dp(4)
                 Color(*self.t["raised"])
                 RoundedRectangle(pos=(self.x, y), size=(self.width, dp(12)), radius=[dp(6)])
+                Color(*self.t["muted"])
+                for hour in range(25):
+                    tick_x = self.x + self.width * hour / 24
+                    Line(points=[tick_x, y - dp(3), tick_x, y - dp(8 if hour % 6 == 0 else 5)], width=dp(.6))
                 Color(*self.t["accent"])
                 for w in self.wins:
                     _, start, end, mask, on = w[:5]
@@ -161,6 +180,13 @@ def until(app, key, prefix):
 
 def home(app, page):
     s, t = app.state, app.t
+    clock = c.text(t, "", "title", bold=True)
+    page.add_widget(clock)
+    def time_now():
+        minute = (s["nowMinute"] * 60 + s["nowEpoch"] % 60 + max(0, app.now_epoch() - s["nowEpoch"])) // 60
+        today = date.fromisoformat(s["today"]) + timedelta(days=minute // 1440)
+        return f"{DAYS[today.weekday()]} · {hhmm(minute % 1440)}"
+    app.watch(clock, time_now)
     detail = health.status_detail(s, app.health_age(), app.now_epoch())
     ok = app.current_protection()
     if ok or s["faulted"] or s["advanced"] or s.get("unreachable"):
@@ -194,15 +220,6 @@ def home(app, page):
         card.add_widget(c.text(t, f"Until then, loosening changes apply at once. Strict from {s['trial']}.",
                                "caption", "muted"))
         page.add_widget(card)
-    page.add_widget(c.Ring(t, s["remaining"], s["budget"]))
-    pool_list = pools(s)
-    if pool_list:
-        card = c.Card(t, "raised")
-        card.add_widget(c.text(t, "Budget pools", "caption", "muted"))
-        for name, total_min, members, left in pool_list:
-            card.add_widget(c.text(t, f"{name}: {left} min left of {total_min}"))
-        page.add_widget(card)
-
     known = apps(s)
     card = c.Card(t)
     big = c.text(t, "", "timer", bold=True)
@@ -233,11 +250,31 @@ def home(app, page):
             card.add_widget(c.text(t, f"At {s['next']}", "caption", "muted"))
         else:
             card.add_widget(c.text(t, "None set", "section", bold=True))
-    card.add_widget(Lanes(t, [w for w in windows(s) if not w[5]],
-                          [date.fromisoformat(s["today"]).weekday()], s["nowMinute"]))
-    card.add_widget(c.text(t, f"Today, midnight to midnight. Apps protected: {len(s['selected'])}.",
+    card.add_widget(c.text(t, "Today’s access windows", "section", bold=True))
+    timeline = Lanes(t, [w for w in windows(s) if not w[5]],
+                     [date.fromisoformat(s["today"]).weekday()], s["nowMinute"])
+    card.add_widget(timeline)
+    now_label = c.text(t, "", "caption", "muted")
+    def timeline_now():
+        minute = ((s["nowMinute"] * 60 + s["nowEpoch"] % 60 + max(0, app.now_epoch() - s["nowEpoch"])) // 60) % 1440
+        timeline.set_now(minute)
+        return f"Now {hhmm(minute)} · Colored spans are shared access windows."
+    card.add_widget(now_label)
+    app.watch(now_label, timeline_now)
+    card.add_widget(c.text(t, f"Apps protected: {len(s['selected'])}. App-specific windows appear in Schedule.",
                            "caption", "muted"))
     page.add_widget(card)
+    if s["activated"] and getattr(app, "history_ready", False):
+        streak, best = emergency_free(s["stats"], date.fromisoformat(s["today"]), s["activated"])
+        page.add_widget(c.streak_card(t, streak, best))
+    page.add_widget(c.Ring(t, s["remaining"], s["budget"]))
+    pool_list = pools(s)
+    if pool_list:
+        card = c.Card(t, "raised")
+        card.add_widget(c.text(t, "Budget pools", "caption", "muted"))
+        for name, total_min, members, left in pool_list:
+            card.add_widget(c.text(t, f"{name}: {left} min left of {total_min}"))
+        page.add_widget(card)
 
     if s["sessionEnd"]:
         card = c.Card(t, "raised")
@@ -277,7 +314,7 @@ def app_list(app, page):
         app.query = search.input.text
         q = app.query.strip().lower()
         if not known and not app.apps_ready:
-            listing.add_widget(c.text(t, "Loading your apps…", color="muted"))
+            listing.add_widget(c.BrandLoader(t, animated=app.motion()))
             return
         found = sorted((p for p in known if q in known[p][0].lower() or (q and q in p)),
                        key=lambda p: (p not in chosen, known[p][0].lower()))
@@ -304,6 +341,7 @@ def app_list(app, page):
         app.change("PROTECT" if on else "UNPROTECT", redraw=False, app=p)
 
     def typed(_value):  # wait for a pause in typing, so each keystroke does not rebuild the list
+        app.query = _value
         for event in pending_fill:
             event.cancel()
         pending_fill[:] = [Clock.schedule_once(lambda dt: (setattr(app, "shown", 30), fill()), .15)]
@@ -895,8 +933,7 @@ def stats(app, page):
         gaps = dict(line.split("\t") for line in s.get("gaps", []))
         card = c.Card(t)
         card.add_widget(c.text(t, "Quiet streaks", "section", bold=True))
-        card.add_widget(c.text(t, f"Emergency-free: {free_now} day{'s' if free_now != 1 else ''} in a row · "
-                                 f"longest {free_best}"))
+        page.add_widget(c.streak_card(t, free_now, free_best))
         for package, cur, best in streaks:
             name = known.get(package, (package,))[0]
             card.add_widget(c.text(t, f"{name}: {cur} day{'s' if cur != 1 else ''} without opening · longest {best}",
@@ -947,10 +984,13 @@ def settings(app, page):
     page.add_widget(c.text(t, "Applies to the app, block screen, and status widget.", "caption", "muted"))
     card = c.Card(t)
     card.add_widget(c.text(t, "Session-ending reminders", "section", bold=True))
-    card.add_widget(c.text(t, "A brief on-screen reminder during the last minute of a window, "
-                            "emergency session, or daily app allowance. Blocking still happens at the deadline.",
+    card.add_widget(c.text(t, "Local notifications halfway through your access window and in its last minute. "
+                            "A reminder also appears before emergency access or an app allowance ends. "
+                            "Allow notifications to receive them. Blocking still happens at the deadline.",
                             "caption", "muted"))
     card.add_widget(c.Toggle(t, s.get("reminders", True), app.set_reminders))
+    if not s["notifications"]:
+        card.add_widget(c.button(t, "Allow notifications", "secondary", app.open_notifications))
     page.add_widget(card)
     page.add_widget(c.state_card(t, "Home-screen status widget", "Long-press your home screen, choose Widgets, "
                                 "then NoDoomScroll status. It shows whether a window is open, time until it closes "
@@ -1103,7 +1143,12 @@ def render(app):
             pending(app, page)  # Home shows them in its own place
         if app.state.get("error"):
             page.add_widget(c.state_card(t, "Not changed", app.state["error"], "error"))
-        SCREENS[app.tab](app, page)
+        if not app.state["nowEpoch"] and app.state.get("unreachable"):
+            page.add_widget(c.BrandLoader(t, animated=app.motion(), title="Getting protection ready",
+                                         detail="Connecting to your local service"))
+            page.add_widget(c.button(t, "Retry connection", "secondary", app.retry_connection))
+        else:
+            SCREENS[app.tab](app, page)
     scroll = ScrollView()
     scroll.add_widget(page)
     if app.pinned:

@@ -21,6 +21,7 @@ final class Core {
     private final Context context;
     private final Set<String> exempt;
     private String pruned = "";
+    private String dialer;
     final Store store;
     final Engine engine;
     private final TrustedClock clock = new TrustedClock();
@@ -60,6 +61,12 @@ final class Core {
         exempt.addAll(now);
     }
 
+    boolean isCallUi(String app) {
+        return app != null && (app.equals(dialer) || app.equals("com.android.incallui")
+                || app.equals("com.samsung.android.incallui") || app.equals("com.android.phone")
+                || app.equals("com.android.server.telecom"));
+    }
+
     private Set<String> exempt() {
         Set<String> out = new HashSet<>(Arrays.asList(context.getPackageName(), "com.android.systemui",
                 "com.android.settings"));
@@ -67,7 +74,12 @@ final class Core {
                 new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0);
         if (home != null) out.add(home.activityInfo.packageName);
         TelecomManager telecom = (TelecomManager) context.getSystemService(Context.TELECOM_SERVICE);
-        if (telecom != null && telecom.getDefaultDialerPackage() != null) out.add(telecom.getDefaultDialerPackage());
+        dialer = telecom == null ? null : telecom.getDefaultDialerPackage();
+        if (dialer != null) out.add(dialer);
+        out.add("com.android.incallui");
+        out.add("com.samsung.android.incallui");
+        out.add("com.android.phone");
+        out.add("com.android.server.telecom");
         String keyboard = android.provider.Settings.Secure.getString(context.getContentResolver(), "default_input_method");
         if (keyboard != null) out.add(keyboard.split("/")[0]);
         return out;

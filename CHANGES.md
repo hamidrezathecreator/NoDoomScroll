@@ -1,3 +1,32 @@
+# Polish and interruption recovery (20 Dec 2026)
+
+- Keep Kivy alive when Android pauses it for a call. Suspend UI polling while paused and refresh health
+  and state on return. Background redraws preserve a focused text field; Back dismisses the keyboard
+  first. App discovery has its own request worker, and older replies cannot replace newer settings.
+- Accessibility window scanning has a separate worker, bounded to one outstanding scan. Events supply
+  window package names where possible, avoiding unnecessary root-node requests. Stale scans invalidate
+  health without blocking overlay input. Call UI dismisses overlays and cancels emergency waits;
+  enforcement resumes after the call. Old connection cleanup cannot remove a new connection's overlay.
+- Build weekly schedule bitmaps directly from spans, share the bitmap for shared schedules, and look
+  up boundaries with bit searches. Full-week comparisons check the optimized representation against
+  the original window rules, including overnight, scoped, overlapping and disabled windows.
+- Widget updates render cached data off the broadcast thread, then obtain a fresh initial snapshot
+  asynchronously. Snapshot work is throttled during routine state reads, and broadcasts have a bounded
+  completion deadline. The first placement no longer waits for a service tick to populate its data.
+- Use the existing brand icon for the Android presplash and animated in-app loading. Home prioritizes
+  its current clock, countdown and timeline, with hourly ticks, labeled six-hour intervals and a live
+  now marker. Empty feedback no longer reserves a blank header. Gold medals, green progress segments
+  and large streak counts replace plain streak text on Home and Stats, using all five theme palettes.
+- Optional local notifications mark a window's halfway point and last minute, including while another
+  app is visible. Shared windows are deduplicated and recent delivery identifiers survive restarts.
+  Emergency/allowance ending messages remain available. Settings includes notification permission help.
+  Reminders are checked by the accessibility service; Android sleep/background restrictions can delay
+  delivery, and reminders do not run when that service is disabled. No exact-alarm permission is added.
+
+Validated: portable checks, all Java against Android API 35, resource compilation, and real Kivy smoke
+tests at normal and 1.3x font scale. No device was attached; incoming-call/ANR reproduction and actual
+launcher placement still require the phone checks in TESTING.md. No APK was built in this workspace.
+
 # Changes, round 4 (20 Dec 2026)
 
 State format version 4 (v1–v3 still load; older builds cannot read v4). Android layer compiled against the

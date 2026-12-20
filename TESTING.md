@@ -1,3 +1,30 @@
+# Polish regression checks, 20 Dec 2026
+
+Desktop checks cover pause/resume polling, focused search identity through repeated background redraws,
+deferred redraw after blur, independent app discovery and ordered settings snapshots, branded loading,
+clock-axis canvases, empty feedback spacing, reward visuals, and reminder thresholds. Engine tests
+compare a full week of indexed decisions with Window.contains, including scoped and disabled windows,
+Sunday rollover, overlapping windows, continuous access and cache invalidation.
+
+Rebuild and install with the existing signing key, preserving app data. On a phone:
+
+1. Focus Apps search and type across several health/state polls. Answer an incoming call while typing;
+   return, continue typing, and use Back once to dismiss the keyboard. Repeat with a settings sheet open.
+2. Answer calls while the block overlay, emergency wait and active emergency session are visible.
+   Call controls must stay usable; the wait cancels, and protection returns after the call. Check Settings
+   health and diagnostics for fresh successful checks, then verify a protected app still blocks.
+3. Allow notifications, enable reminders and create a four-minute access window. Expect one halfway
+   notification after two minutes and one closing reminder in the last minute. Repeat with shared,
+   overlapping, overnight and app-specific windows; reconnect the service after an alert and confirm
+   it does not repeat. Check notifications with the app backgrounded. Deny notifications and disable
+   reminders in separate runs: enforcement must still work. Android deep sleep may delay reminders.
+4. Place the first widget before opening the app, resize it, then place a second instance. Confirm
+   initial content arrives without waiting for the next periodic update and countdown/budget are current.
+5. Check Home and loading in all five themes with large system text and reduced animations. Confirm
+   midnight rollover, readable time labels, and the correct streak without an empty header gap.
+
+No Android device was connected during these changes; these device checks are outstanding.
+
 # Test record (spec 14), 17 Dec 2026
 
 Phases 2 and 3: accepted by the owner as tested. No device, Android version or result was recorded,

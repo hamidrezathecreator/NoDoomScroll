@@ -26,11 +26,22 @@ import org.nodoomscroll.core.Engine.Decision;
 public class StatusWidget extends AppWidgetProvider {
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("EEE HH:mm");
     private static final long DAY_MS = 86_400_000L;
+    private static final java.util.concurrent.ExecutorService worker = java.util.concurrent.Executors.newSingleThreadExecutor(
+            task -> new Thread(task, "NoDoomScroll-widget"));
+    private static final java.util.concurrent.atomic.AtomicBoolean renderQueued = new java.util.concurrent.atomic.AtomicBoolean();
+    private static final java.util.concurrent.atomic.AtomicBoolean refreshQueued = new java.util.concurrent.atomic.AtomicBoolean();
+    private static long capturedAt;
+    private static org.nodoomscroll.core.Settings capturedSettings;
 
     /** Called with the engine lock held (service check or state request). Stores a snapshot and renders it. */
     static void capture(Context context, Core core) {
+        long elapsed = SystemClock.elapsedRealtime();
+        if (capturedSettings == core.engine.settings && elapsed - capturedAt < 15_000) return;
         try {
             captureSnapshot(context, core);
+            capturedAt = elapsed;
+            capturedSettings = core.engine.settings;
+            update(context);
         } catch (RuntimeException failure) {
             android.util.Log.w("NoDoomScroll", "Widget snapshot could not update", failure);
         }
@@ -108,7 +119,6 @@ public class StatusWidget extends AppWidgetProvider {
                 .putLong("deadlineElapsed", deadlineElapsed).putInt("boot", core.boot())
                 .putInt("remaining", remaining).putInt("total", budget)
                 .putString("pools", poolText.toString()).putString("reward", reward).apply();
-        update(context);
     }
 
     /** "Instagram - " or "" for shared schedules. */
@@ -131,11 +141,16 @@ public class StatusWidget extends AppWidgetProvider {
     }
 
     static void update(Context context) {
-        try {
-            render(context);
-        } catch (RuntimeException failure) {
-            android.util.Log.w("NoDoomScroll", "Widget could not update", failure);
-        }
+        if (!renderQueued.compareAndSet(false, true)) return;
+        Context app = context.getApplicationContext();
+        worker.execute(() -> {
+            renderQueued.set(false);
+            try {
+                render(app);
+            } catch (RuntimeException failure) {
+                android.util.Log.w("NoDoomScroll", "Widget could not update", failure);
+            }
+        });
     }
 
     private static void render(Context context) {
@@ -254,10 +269,34 @@ public class StatusWidget extends AppWidgetProvider {
         return bmp;
     }
 
-    @Override public void onUpdate(Context context, AppWidgetManager manager, int[] ids) { update(context); }
+    private void refresh(Context context) {
+        update(context);
+        if (!refreshQueued.compareAndSet(false, true)) return;
+        PendingResult pending = goAsync();
+        var finished = new java.util.concurrent.atomic.AtomicBoolean();
+        android.os.Handler deadline = new android.os.Handler(android.os.Looper.getMainLooper());
+        Runnable finish = () -> { if (finished.compareAndSet(false, true)) pending.finish(); };
+        deadline.postDelayed(finish, 8000);
+        Context app = context.getApplicationContext();
+        worker.execute(() -> {
+            try {
+                Core core = Core.get(app);
+                synchronized (core) { captureSnapshot(app, core); }
+                render(app);
+            } catch (RuntimeException failure) {
+                android.util.Log.w("NoDoomScroll", "Widget refresh could not complete", failure);
+            } finally {
+                refreshQueued.set(false);
+                deadline.removeCallbacks(finish);
+                finish.run();
+            }
+        });
+    }
+
+    @Override public void onUpdate(Context context, AppWidgetManager manager, int[] ids) { refresh(context); }
 
     @Override public void onAppWidgetOptionsChanged(Context context, AppWidgetManager manager, int id, Bundle options) {
-        update(context);
+        refresh(context);
     }
 
     @Override public void onEnabled(Context context) { update(context); }

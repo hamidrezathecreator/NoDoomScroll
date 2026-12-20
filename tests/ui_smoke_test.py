@@ -208,6 +208,65 @@ class ScreensTest(unittest.TestCase):
         self.assertIs(self.app.pinned, pinned)
         self.assertTrue(self.app.on_apps)
 
+    def test_focused_search_survives_background_redraws(self):
+        self.draw(8, "Apps")
+        search = self.app.pinned.children[0]
+        search.input.focus = True
+        search.input.text = "exam"
+        try:
+            for _ in range(3):
+                self.app.draw()
+                self.assertIs(self.app.pinned.children[0], search)
+                self.assertTrue(search.input.focus)
+            self.assertTrue(self.app.redraw_pending)
+            search.input.focus = False
+            Clock.tick()
+            self.assertFalse(self.app.redraw_pending)
+            self.assertEqual(self.app.pinned.children[0].input.text, "exam")
+        finally:
+            search.input.focus = False
+
+    def test_phone_interruption_keeps_app_alive_and_resumes_polling(self):
+        with patch.object(self.app, "poll_health") as health, patch.object(self.app, "send") as send:
+            self.assertTrue(self.app.on_pause())
+            self.app.tick(1)
+            health.assert_not_called()
+            send.assert_not_called()
+            self.app.on_resume()
+            self.assertFalse(self.app.paused)
+            health.assert_called_once()
+            send.assert_called_once_with("state")
+
+    def test_home_has_time_axis_and_streak_reward(self):
+        self.app.state.update(activated="2026-12-10", stats=[])
+        self.draw(8, "Home")
+        content = labels(self.app.page)
+        for hour in ("00:00", "06:00", "12:00", "18:00", "24:00"):
+            self.assertIn(hour, content)
+        self.assertIn("Emergency-free streak", content)
+        self.assertTrue(any(isinstance(widget, components.Medal) for widget in descendants(self.app.page)))
+        timeline = next(widget for widget in descendants(self.app.page) if isinstance(widget, screens.Lanes))
+        timeline.draw()
+        for label in timeline.ticks:
+            self.assertIn(label.canvas, timeline.canvas.children)
+
+    def test_empty_feedback_does_not_reserve_header_space(self):
+        self.draw(8, "Home")
+        feedback = self.root.children[0].children[-1]
+        self.assertEqual(feedback.text, "")
+        self.assertEqual(feedback.height, 0)
+
+    def test_loading_uses_bundled_brand(self):
+        self.app.state["apps"] = []
+        self.app.apps_ready = False
+        try:
+            self.draw(8, "Apps")
+            loader = next(widget for widget in descendants(self.app.page) if isinstance(widget, components.BrandLoader))
+            self.assertTrue(Path(loader.mark.source).is_file())
+            self.assertEqual(Path(loader.mark.source).name, "icon.png")
+        finally:
+            self.app.apps_ready = True
+
     def test_saving_slow_and_failed_requests_have_feedback(self):
         for status, expected in ((dict(pending=1, saving=True, slow=False), "Saving changes"),
                                  (dict(pending=1, saving=True, slow=True), "Pending changes may still complete")):

@@ -22,7 +22,7 @@ LISTS = ("apps", "browsers", "windows", "selected", "pendingList", "stats", "app
 SLOW = ("apps", "browsers", "stats", "gaps")  # only sent when asked for; the last copy is kept in between
 STRINGS = ("baseline", "next", "closes", "trial", "today", "activated", "error", "groupsJson", "theme",
            "nextApp", "closesApp")
-LONGS = ("nowEpoch", "closesEpoch", "nextEpoch", "restrictEnd", "sessionEnd", "trialEpoch", "cooldownEnd")
+LONGS = ("nowEpoch", "closesEpoch", "nextEpoch", "restrictEnd", "sessionEnd", "trialEpoch", "cooldownEnd", "stateObserved")
 NUMBERS = ("remaining", "budget", "reset", "level", "nowMinute", "baselineDay", "cooldown")
 FLAGS = ("protected", "connected", "enabled", "faulted", "advanced", "on", "notifications", "stoic",
          "reminders", "lockForever", "lockScheduled")
@@ -36,11 +36,12 @@ class NoDoomScrollApp(Shell):
             dispatch = lambda callback: Clock.schedule_once(lambda _dt: callback())
             self.requests = RequestQueue(dispatch)
             self.health_requests = RequestQueue(dispatch)
+            self.app_requests = RequestQueue(dispatch)
             self.request_failures = deque(maxlen=16)
         key = method if method in ("state", "health", "apps", "stats", "diagnostics") else None
         if method == "diagnostics" and not hasattr(self, "diagnostic_requests"):
             self.diagnostic_requests = RequestQueue(lambda callback: Clock.schedule_once(lambda _dt: callback()))
-        queue = (self.health_requests if method == "health" else self.diagnostic_requests
+        queue = (self.health_requests if method == "health" else self.app_requests if method == "apps" else self.diagnostic_requests
                  if method == "diagnostics" else self.requests)
         try:
             queue.submit(key, lambda: self.request(method, arg, extras),
@@ -107,9 +108,14 @@ class NoDoomScrollApp(Shell):
                         state.pop(key, None)
                 else:
                     self.health_stamp = received_at
+            if state.get("stateObserved", 0) < self.state.get("stateObserved", 0):
+                retained = set(SLOW + HEALTH_FLAGS + HEALTH_LONGS + ("serviceState", "unreachable", "report"))
+                state = {key: value for key, value in state.items() if key in retained}
             if "nowEpoch" in state:
                 self.stamp = received_at
             self.state.update(state)
+            if method in ("stats", "apps"):
+                self.history_ready = True
             if self.state.get("theme") in ("dark", "light", "forest", "ocean", "amoled"):
                 self.theme = self.state["theme"]
             if method not in ("state", "health", "diagnostics"):
@@ -182,17 +188,22 @@ class NoDoomScrollApp(Shell):
     def open_accessibility(self):
         Activity.mActivity.startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS))
 
+    def open_notifications(self):
+        intent = Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS)
+        intent.putExtra("android.provider.extra.APP_PACKAGE", Activity.mActivity.getPackageName())
+        Activity.mActivity.startActivity(intent)
+
     def ask_notifications(self):  # from setup, with a reason shown, not at first launch
         request_permissions([Permission.POST_NOTIFICATIONS], lambda *_: (self.send("state"), self.draw()))
 
     def load_apps(self):
+        self.apps_requested_at = time.monotonic()
         self.call("apps")
 
     def on_resume(self):
-        self.call("health")
-        self.send("state")
-        self.draw()
-        self.load_apps()  # installs and uninstalls happen while the app is away
+        super().on_resume()
+        if time.monotonic() - getattr(self, "apps_requested_at", 0) >= 60:
+            self.load_apps()
 
 
 if __name__ == "__main__":

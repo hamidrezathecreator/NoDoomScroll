@@ -149,6 +149,55 @@ public final class FeatureTest {
         Engine engine = engine();
         Instant beforeClose = Instant.parse("2026-12-20T23:58:00Z");
         check("window reminder uses closing time", beforeClose.plusSeconds(60).equals(engine.accessEndsAt("com.test.social", beforeClose, ZONE, 1)));
+        Instant end = NOW.plusSeconds(600);
+        check("window halfway not early", WindowReminder.phase(NOW, end, NOW.plusSeconds(299)) == null);
+        check("window halfway threshold", WindowReminder.phase(NOW, end, NOW.plusSeconds(300)) == WindowReminder.Phase.HALFWAY);
+        check("halfway has a delivery tolerance", WindowReminder.phase(NOW, end, NOW.plusSeconds(329)) == WindowReminder.Phase.HALFWAY);
+        check("late start does not send old halfway alert", WindowReminder.phase(NOW, end, NOW.plusSeconds(400)) == null);
+        check("closing minute notification", WindowReminder.phase(NOW, end, NOW.plusSeconds(540)) == WindowReminder.Phase.ENDING);
+        check("expired window does not notify", WindowReminder.phase(NOW, end, end) == null);
+        check("future window does not notify", WindowReminder.phase(NOW, end, NOW.minusSeconds(1)) == null);
+        check("missing window does not notify", WindowReminder.phase(null, end, NOW) == null);
+        check("short window only gives closing reminder", WindowReminder.phase(NOW, NOW.plusSeconds(120), NOW.plusSeconds(60)) == WindowReminder.Phase.ENDING);
+    }
+
+    private static void scheduleIndex() {
+        Map<Integer, Window> windows = new HashMap<>();
+        windows.put(1, new Window(1320, 120, 64, true));
+        windows.put(2, new Window(60, 180, 1, true));
+        windows.put(3, new Window(600, 720, 127, true, Collections.singleton("com.test.social")));
+        windows.put(4, new Window(900, 1000, 127, false, Collections.singleton("com.test.disabled")));
+        Engine engine = engine();
+        engine.settings = new Settings(true, new HashSet<>(Arrays.asList("com.test.social", "com.test.video", "com.test.disabled")),
+                windows, 10, 0, 0);
+        LocalDateTime monday = LocalDateTime.parse("2026-12-14T00:00");
+        for (String app : engine.settings.apps()) {
+            boolean own = windows.values().stream().anyMatch(window -> window.apps().contains(app));
+            boolean matches = true;
+            for (int minute = 0; minute < 7 * 1440; minute++) {
+                LocalDateTime time = monday.plusMinutes(minute);
+                boolean expected = windows.values().stream().anyMatch(window ->
+                        (own ? window.apps().contains(app) : window.apps().isEmpty()) && window.contains(time));
+                boolean actual = engine.decide(app, time.toInstant(ZoneOffset.UTC), ZONE, 1) == ALLOWED_SCHEDULED;
+                matches &= expected == actual;
+            }
+            check("indexed schedule matches window rules for full week: " + app, matches);
+        }
+        Instant mondayStart = monday.toInstant(ZoneOffset.UTC);
+        check("overnight start wraps Sunday to Monday", engine.windowStartsAt("com.test.video", mondayStart, ZONE)
+                .equals(mondayStart.minusSeconds(7200)));
+        check("overlapping windows share one close", engine.closesAt("com.test.video", mondayStart, ZONE)
+                .equals(monday.plusHours(3)));
+        check("next opening wraps across the weekly boundary", engine.nextOpen("com.test.video", mondayStart.plusSeconds(10800), ZONE)
+                .equals(monday.plusDays(6).plusHours(22)));
+        engine.settings = new Settings(true, engine.settings.apps(), Collections.emptyMap(), 10, 0, 0);
+        check("schedule cache invalidates after change", engine.nextOpen("com.test.video", mondayStart, ZONE) == null);
+        var continuous = new HashMap<Integer, Window>();
+        continuous.put(1, new Window(0, 720, 127, true));
+        continuous.put(2, new Window(720, 0, 127, true));
+        engine.settings = new Settings(true, engine.settings.apps(), continuous, 10, 0, 0);
+        check("continuous access has no closing boundary", engine.closesAt("com.test.video", mondayStart, ZONE) == null);
+        check("continuous access has no fabricated halfway point", engine.windowStartsAt("com.test.video", mondayStart, ZONE) == null);
     }
 
     public static void main(String[] args) throws Exception {
@@ -156,6 +205,7 @@ public final class FeatureTest {
         delays();
         groups();
         reminders();
+        scheduleIndex();
         System.out.println("Features: " + checks + " checks passed");
     }
 }

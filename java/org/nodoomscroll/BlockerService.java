@@ -21,6 +21,11 @@ public class BlockerService extends AccessibilityService {
     private long lastExempt;
     private HandlerThread enforcementThread;
     private Handler handler;
+    private HandlerThread windowThread;
+    private Handler windowHandler;
+    private final java.util.concurrent.ConcurrentHashMap<Integer, String> windowPackages = new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile WindowSnapshot windowSnapshot;
+    private record WindowSnapshot(Set<String> visible, String pipApp, Rect pipBounds, String focused, long observed) { }
     private volatile boolean running;
     private volatile long session;
     private final java.util.concurrent.atomic.AtomicBoolean evalQueued = new java.util.concurrent.atomic.AtomicBoolean();
@@ -48,6 +53,7 @@ public class BlockerService extends AccessibilityService {
             safely(() -> {
                 if (core == null) core = Core.get(BlockerService.this);
                 if (!running) return;
+                requestWindows();
                 check(session);
             });
         }
@@ -59,6 +65,9 @@ public class BlockerService extends AccessibilityService {
         enforcementThread = new HandlerThread("NoDoomScroll-enforcement");
         enforcementThread.start();
         handler = new Handler(enforcementThread.getLooper());
+        windowThread = new HandlerThread("NoDoomScroll-windows");
+        windowThread.start();
+        windowHandler = new Handler(windowThread.getLooper());
     }
 
     @Override
@@ -75,18 +84,24 @@ public class BlockerService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (running && evalQueued.compareAndSet(false, true)) {
-            handler.postDelayed(() -> {
-                evalQueued.set(false);
-                if (running && core != null) safely(() -> check(session));
-            }, 120);
-        }
+        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                && event.getPackageName() != null && event.getWindowId() >= 0)
+            windowPackages.put(event.getWindowId(), event.getPackageName().toString());
+        requestWindows();
     }
 
     @Override
     public void onInterrupt() {
         Health.status.failed(session);
-        handler.post(() -> Diagnostics.record(this, Event.INTERRUPTED, null));
+        handler.post(() -> {
+            Diagnostics.record(this, Event.INTERRUPTED, null);
+            if (core != null) synchronized (core) {
+                safely(this::cancelWait);
+                hide();
+                removePip();
+            }
+            requestWindows();
+        });
     }
 
     @Override
@@ -106,9 +121,13 @@ public class BlockerService extends AccessibilityService {
         long stopped = session;
         Health.status.disconnect(stopped);
         evalQueued.set(false);
+        windowSnapshot = null;
+        windowPackages.clear();
+        windowHandler.removeCallbacksAndMessages(null);
         handler.removeCallbacksAndMessages(null);
         handler.post(() -> {
             try {
+                if (!Health.status.latest(stopped) || running) return;
                 StatusWidget.update(this);
                 if (stopped > 0) Diagnostics.record(this, Event.DISCONNECTED, null);
                 if (core != null) {
@@ -124,9 +143,14 @@ public class BlockerService extends AccessibilityService {
                     }
                 }
             } finally {
-                hide();
-                removePip();
-                if (destroy) enforcementThread.quitSafely();
+                if (Health.status.latest(stopped) && !running) {
+                    hide();
+                    removePip();
+                }
+                if (destroy) {
+                    enforcementThread.quitSafely();
+                    windowThread.quitSafely();
+                }
             }
         });
     }
@@ -165,6 +189,13 @@ public class BlockerService extends AccessibilityService {
     }
 
     private boolean evaluate() {
+        synchronized (core) {
+            try {
+                WindowNotify.sync(this, core, core.now());
+            } catch (RuntimeException failure) {
+                android.util.Log.w("NoDoomScroll", "Window reminder could not update", failure);
+            }
+        }
         if (!getSystemService(PowerManager.class).isInteractive()) {
             synchronized (core) {
                 accountUsage(core.now());
@@ -178,31 +209,21 @@ public class BlockerService extends AccessibilityService {
                 return true;
             }
         }
-        Set<String> visible = new LinkedHashSet<>();
-        String pipApp = null;
-        Rect pipBounds = new Rect();
-        for (AccessibilityWindowInfo window : getWindows()) {
-            try {
-                if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
-                AccessibilityNodeInfo root = window.getRoot();
-                if (root == null) continue;
-                CharSequence name;
-                try {
-                    name = root.getPackageName();
-                } finally {
-                    root.recycle();
-                }
-                if (name == null) continue;
-                if (window.isInPictureInPictureMode()) {
-                    pipApp = name.toString();
-                    window.getBoundsInScreen(pipBounds);
-                } else {
-                    visible.add(name.toString());
-                }
-            } finally {
-                window.recycle();
+        WindowSnapshot snapshot = windowSnapshot;
+        if (snapshot == null || SystemClock.elapsedRealtime() - snapshot.observed() > 5000) {
+            synchronized (core) {
+                accountUsage(core.now());
+                usageApps.clear();
+                cancelWait();
+                hide();
+                removePip();
+                track(null);
             }
+            return false;
         }
+        Set<String> visible = new LinkedHashSet<>(snapshot.visible());
+        String pipApp = snapshot.pipApp();
+        Rect pipBounds = snapshot.pipBounds();
         if (!running) return false;
         synchronized (core) {
             Instant now = core.now();
@@ -213,12 +234,20 @@ public class BlockerService extends AccessibilityService {
                 core.refreshExempt();
                 lastExempt = SystemClock.elapsedRealtime();
             }
+            if (core.isCallUi(snapshot.focused())) {
+                usageApps.clear();
+                cancelWait();
+                hide();
+                removePip();
+                track(null);
+                return true;
+            }
             coverPip(pipApp, pipBounds);
             // Our overlay can hide the blocked window from the list.
             if (visible.isEmpty() && blocked != null) visible.add(blocked);
             if (visible.isEmpty()) {
                 track(null);
-                return false;
+                return true;
             }
 
             String target = null, shown = null;
@@ -281,6 +310,63 @@ public class BlockerService extends AccessibilityService {
         }
     }
 
+    private void requestWindows() {
+        if (!running || !evalQueued.compareAndSet(false, true)) return;
+        long token = session;
+        windowHandler.postDelayed(() -> {
+            try {
+                Set<String> visible = new LinkedHashSet<>();
+                Set<Integer> present = new HashSet<>();
+                String pipApp = null, focused = null;
+                Rect bounds = new Rect();
+                List<AccessibilityWindowInfo> windows = getWindows();
+                try {
+                    for (AccessibilityWindowInfo window : windows) {
+                        int type = window.getType();
+                        if (type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+                                || type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue;
+                        present.add(window.getId());
+                        String name = windowPackages.get(window.getId());
+                        if (name == null) {
+                            AccessibilityNodeInfo root = window.getRoot();
+                            if (root == null) continue;
+                            try {
+                                CharSequence packageName = root.getPackageName();
+                                if (packageName != null) name = packageName.toString();
+                            } finally {
+                                root.recycle();
+                            }
+                        }
+                        if (name == null) continue;
+                        if (window.isFocused()) focused = name;
+                        if (type != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                        if (window.isInPictureInPictureMode()) {
+                            pipApp = name;
+                            window.getBoundsInScreen(bounds);
+                        } else visible.add(name);
+                    }
+                } finally {
+                    for (AccessibilityWindowInfo window : windows) window.recycle();
+                }
+                windowPackages.keySet().retainAll(present);
+                if (running && Health.status.current(token)) {
+                    windowSnapshot = new WindowSnapshot(visible, pipApp, bounds, focused, SystemClock.elapsedRealtime());
+                    handler.post(() -> {
+                        if (core != null) safely(() -> check(token));
+                    });
+                }
+            } catch (RuntimeException failure) {
+                if (Health.status.current(token)) {
+                    windowSnapshot = null;
+                    Health.status.failed(token);
+                }
+                Diagnostics.record(this, Event.WINDOWS_UNAVAILABLE, failure);
+            } finally {
+                if (Health.status.current(token)) evalQueued.set(false);
+            }
+        }, 100);
+    }
+
     private void coverPip(String app, Rect r) {
         Decision d = app == null ? null
                 : core.engine.decide(app, core.now(), ZoneId.systemDefault(), core.boot());
@@ -335,6 +421,15 @@ public class BlockerService extends AccessibilityService {
         if (!getSharedPreferences("setup", MODE_PRIVATE).getBoolean("reminders", true)) return;
         Instant end = core.engine.accessEndsAt(app, now, ZoneId.systemDefault(), core.boot());
         if (!reminders.shouldRemind(app, now, end)) return;
+        try {
+            var zone = ZoneId.systemDefault();
+            var closes = core.engine.closesAt(app, now, zone);
+            if (core.engine.decide(app, now, zone, core.boot()) != Decision.ALLOWED_SCHEDULED
+                    || closes == null || end.isBefore(closes.atZone(zone).toInstant().minusSeconds(5)))
+                WindowNotify.post(this, "Access is ending soon", "Less than a minute left. Time to wrap up.");
+        } catch (RuntimeException failure) {
+            android.util.Log.w("NoDoomScroll", "Reminder notification could not display", failure);
+        }
         long token = session;
         new Handler(Looper.getMainLooper()).post(() -> {
             if (running && Health.status.current(token)) Toast.makeText(this,

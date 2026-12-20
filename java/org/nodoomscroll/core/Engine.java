@@ -105,25 +105,31 @@ public class Engine {
                 ? Decision.BLOCKED_OUTSIDE_WINDOW : Decision.BLOCKED_BUDGET_EXHAUSTED;
     }
 
-    private static final LocalDateTime MONDAY = LocalDateTime.of(2024, 1, 1, 0, 0);
-
     // Week bitmap per scope: shared (key null) plus one per scoped app. Rebuilt when settings change.
     private Settings weekFor;
     private final Map<String, BitSet> weeks = new HashMap<>();
 
     private BitSet weekFor(String app) {
         if (weekFor != settings) { weeks.clear(); weekFor = settings; }
-        return weeks.computeIfAbsent(app, this::buildWeek);
+        boolean own = settings.windows().values().stream().anyMatch(window -> window.apps().contains(app));
+        return weeks.computeIfAbsent(own ? app : null, this::buildWeek);
     }
 
     private BitSet buildWeek(String app) {
         var bits = new BitSet(7 * 1440);
-        // An app with any scoped window follows only its own windows; otherwise the shared ones apply.
-        boolean own = settings.windows().values().stream().anyMatch(w -> w.apps().contains(app));
-        for (int i = 0; i < 7 * 1440; i++) {
-            var t = MONDAY.plusMinutes(i);
-            if (settings.windows().values().stream().anyMatch(w ->
-                    (own ? w.apps().contains(app) : w.apps().isEmpty()) && w.contains(t))) bits.set(i);
+        for (Window window : settings.windows().values()) {
+            if (!window.enabled() || !(app == null ? window.apps().isEmpty() : window.apps().contains(app))) continue;
+            for (int day = 0; day < 7; day++) {
+                if ((window.days() & (1 << day)) == 0) continue;
+                int start = day * 1440 + window.start();
+                if (window.end() > window.start()) {
+                    bits.set(start, day * 1440 + window.end());
+                } else {
+                    bits.set(start, (day + 1) * 1440);
+                    int nextDay = (day + 1) % 7 * 1440;
+                    bits.set(nextDay, nextDay + window.end());
+                }
+            }
         }
         return bits;
     }
@@ -143,11 +149,8 @@ public class Engine {
         var exact = LocalDateTime.ofInstant(from, zone).withNano(0);
         var t = exact.withSecond(0);
         if (from != now && openAt(t, app)) return exact; // the lock ends inside an open window
-        for (int i = 1; i <= 8 * 1440; i++) {
-            var at = t.plusMinutes(i);
-            if (openAt(at, app)) return at;
-        }
-        return null;
+        int minutes = nextBoundary(app, t, true);
+        return minutes < 0 ? null : t.plusMinutes(minutes);
     }
 
     /** Next time any protected app opens; the earliest across all of them. */
@@ -176,11 +179,29 @@ public class Engine {
     public LocalDateTime closesAt(String app, Instant now, ZoneId zone) {
         if (!open(now, zone, app) || isLocked(now, zone)) return null;
         var t = LocalDateTime.ofInstant(now, zone).withSecond(0).withNano(0);
-        for (int i = 1; i <= 8 * 1440; i++) {
-            var at = t.plusMinutes(i);
-            if (!openAt(at, app)) return at;
-        }
-        return null;
+        int minutes = nextBoundary(app, t, false);
+        return minutes < 0 ? null : t.plusMinutes(minutes);
+    }
+
+    private int nextBoundary(String app, LocalDateTime minute, boolean open) {
+        BitSet week = weekFor(app);
+        int length = 7 * 1440;
+        int index = (minute.getDayOfWeek().getValue() - 1) * 1440 + minute.getHour() * 60 + minute.getMinute();
+        int next = open ? week.nextSetBit(index + 1) : week.nextClearBit(index + 1);
+        if (next >= 0 && next < length) return next - index;
+        next = open ? week.nextSetBit(0) : week.nextClearBit(0);
+        return next >= 0 && next < length ? length - index + next : -1;
+    }
+
+    public Instant windowStartsAt(String app, Instant now, ZoneId zone) {
+        if (!open(now, zone, app) || isLocked(now, zone)) return null;
+        var minute = LocalDateTime.ofInstant(now, zone).withSecond(0).withNano(0);
+        BitSet week = weekFor(app);
+        int index = (minute.getDayOfWeek().getValue() - 1) * 1440 + minute.getHour() * 60 + minute.getMinute();
+        int previous = week.previousClearBit(index - 1);
+        if (previous >= 0) return minute.minusMinutes(index - previous - 1).atZone(zone).toInstant();
+        previous = week.previousClearBit(7 * 1440 - 1);
+        return previous < 0 ? null : minute.minusMinutes(index + 7 * 1440 - previous - 1).atZone(zone).toInstant();
     }
 
     /** Earliest close across protected apps that are open now; null if none. */

@@ -15,8 +15,11 @@ also kept for 90 days (used for the "longest gap" fact). Per-app daily allowance
 focus locks, cooldown and their current counters are stored with protection settings. Group names
 and membership, reminder preferences, and the selected theme stay on the phone. The optional home-screen
 widget stores a snapshot of the window state, emergency minutes, pool minutes and today's wins, which are
-visible on the home screen. Session-ending reminders use local on-screen messages; the emergency
-notification is posted locally while an app is blocked. Nothing is sent elsewhere.
+visible on the home screen. Optional reminders post local notifications halfway through an access
+window and in its last minute; visible emergency sessions and app allowances also have ending reminders.
+Up to 64 window reminder identifiers (start/end timestamps and reminder type) stay on the phone to
+avoid repeated alerts after a service restart. The emergency notification is posted locally while an
+app is blocked. Nothing is sent elsewhere.
 
 **Local diagnostics:** the latest 64 service lifecycle and error events are kept on your phone. They
 contain timestamps, event names, and exception class names, without error messages, screen content,

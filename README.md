@@ -4,7 +4,7 @@ Android app blocker: Java enforcement, Python/Kivy screens. Specification in SPE
 
 ## State
 Checked on Windows (20 Dec 2026), not on a phone:
-- 68 engine checks, 393 reliability checks, 58 feature checks and 69 advanced checks pass, covering limits,
+- 68 engine checks, 393 reliability checks, 76 feature checks and 69 advanced checks pass, covering limits,
   groups, reminders, per-app schedules, budget pools, cooldown, scheduled focus locks, heartbeat/session
   transitions, diagnostics, atomic state loading, every truncated prefix of a saved state, and legacy state
   compatibility (versions 1 to 3).
@@ -21,6 +21,12 @@ CI runs portable and UI checks before building the APK, then runs Android API co
 See TESTING.md and CHANGES.md.
 
 ## Daily features
+- **Polished Home and loading:** the existing brand icon replaces the default startup image; app loading
+  has an animated brand indicator. Home shows the current time, a labeled timeline with a live now marker,
+  and medal-style streak rewards. Calls pause and resume the UI; focused search survives background refreshes.
+- **Local access reminders:** with reminders and notifications enabled, receive one alert halfway through
+  each access window and one in its final minute. They run through the accessibility service while other
+  apps are visible; Android sleep restrictions may delay them. See TESTING.md for the call and widget checks.
 - **Per-app limits:** Apps > protect an app > Daily limit. Choose 0–1440 minutes, or remove the cap.
   Visible use counts during scheduled and emergency access, including visible split-screen/PiP apps.
   Limits share the emergency budget's reset time. Zero blocks all access; missing limits are unlimited.

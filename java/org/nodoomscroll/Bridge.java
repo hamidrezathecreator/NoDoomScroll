@@ -210,6 +210,7 @@ public class Bridge extends ContentProvider {
             out.putBoolean("notifications", ((android.app.NotificationManager) getContext()
                     .getSystemService(Context.NOTIFICATION_SERVICE)).areNotificationsEnabled());
             StatusWidget.capture(getContext(), core);
+            out.putLong("stateObserved", SystemClock.elapsedRealtimeNanos());
         }
         return out;
     }
