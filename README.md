@@ -48,6 +48,7 @@ See BUILD.md (GitHub Actions needs no installs). On Linux or WSL with JDK 17:
     buildozer android debug
 
 ## Tests
+    python3 -m pip install -r requirements-test.txt
     python3 tools/verify.py
 
 JDK 17+ is required; set JAVA_HOME or pass `--java-home`. To also compile all Android sources:

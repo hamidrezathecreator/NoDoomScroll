@@ -23,6 +23,8 @@ and the builder ran none of it on a phone. Phase 4 changes are newer than that a
 Devices: Android 10, 13, 15, 16, 17, Samsung, Xiaomi: none recorded.
 
 ## Reliability regression checks (20 Dec 2026)
+- Install portable test dependencies with `python -m pip install -r requirements-test.txt` first.
+  CI installs these before verification; `packaging` is required by the Buildozer patch regression test.
 - `python tools/verify.py`: 68 engine checks, 360 reliability checks (including corrupt/truncated state,
   atomic reload, session replacement, heartbeat expiry, bounded diagnostics), request/recovery tests,
   health labels, 58 limit/group/reminder checks, widget registration/palette checks, and the existing

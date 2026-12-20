@@ -10,6 +10,8 @@ jobs:
         with: {distribution: temurin, java-version: "17"}
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
+      - name: Install portable test dependencies
+        run: python -m pip install -r requirements-test.txt
       - name: Rules, recovery, persistence, and request tests
         run: python tools/verify.py
       - name: UI smoke tests
