@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="nds_accessibility_description">NoDoomScroll checks which apps are on screen so it can block the ones you chose. It does not read, store or send screen text or typing.</string>
-    <string name="nds_widget_description">Shows whether a window is open, time until it closes or opens, emergency minutes left, and today's wins.</string>
+    <string name="nds_widget_description">Shows whether a window is open, time until it closes or opens, emergency minutes left, and today\'s wins.</string>
 </resources>

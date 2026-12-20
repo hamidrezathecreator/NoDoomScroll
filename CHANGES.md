@@ -66,6 +66,9 @@ API 35 framework jar; portable and Kivy UI tests run locally.
   Nothing changes when notifications are denied.
 
 ## Tests and docs
+- Build fix: the widget description string in `res/values/nds_strings.xml` had an unescaped apostrophe
+  ("today's"), which AAPT rejects at `:mergeDebugResources` ("Invalid unicode escape sequence in string").
+  Now escaped as `today\'s`; `feature_resources_test.py` checks string resources for unescaped apostrophes.
 - New `tests/AdvancedTest.java` (69 checks): scoped windows, pools, cooldown, scheduled locks, gaps, streaks.
   `ReliabilityTest` legacy fixtures are explicit v1/v2/v3 byte streams; 393 checks (truncation loop covers v4).
 - `compare_test.py` 22 checks; `feature_resources_test.py` checks the new widget ids, the countdown

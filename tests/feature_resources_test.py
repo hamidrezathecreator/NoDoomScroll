@@ -62,6 +62,15 @@ class ResourcesTest(unittest.TestCase):
             self.assertEqual(solid, colors[1], name)  # surface
             self.assertEqual(stroke, colors[2], name)  # raised
 
+    def test_string_resources_escape_apostrophes(self):
+        # AAPT rejects an unescaped apostrophe in a string resource; catch it before the Android build does.
+        for path in sorted((ROOT / "res/values").glob("*.xml")):
+            root = ET.parse(path).getroot()
+            for item in root.findall("string"):
+                text = "".join(item.itertext())
+                self.assertIsNone(re.search(r"(?<!\\)'", text),
+                                  f"unescaped apostrophe in {path.name}:{item.get('name')}: {text}")
+
     def test_native_palettes_match_ui_colors(self):
         ui = (ROOT / "ui/theme.py").read_text()
         native = (ROOT / "java/org/nodoomscroll/Appearance.java").read_text()
