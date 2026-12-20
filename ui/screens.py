@@ -206,7 +206,6 @@ def home(app, page):
         card.add_widget(c.text(t, "You have a week of data to compare with. Nothing is blocked until you start."
                                if done else "Nothing is blocked yet. NoDoomScroll is recording how much you use "
                                "the apps you chose.", color="muted"))
-        card.add_widget(c.text(t, "Starting protection begins your one 3-day trial.", "caption", "muted"))
         card.add_widget(c.button(t, "Start protection now", on_press=lambda: app.change("ENABLE", value=1)))
         page.add_widget(card)
     else:
@@ -233,7 +232,6 @@ def home(app, page):
         else:
             card.add_widget(big)
             app.watch(big, until(app, "restrictEnd", ""))
-        card.add_widget(c.text(t, "Protected apps are blocked, whatever your windows say.", "caption", "muted"))
     elif s["closes"]:
         closes_name = known.get(s.get("closesApp", ""), ("",))[0]
         card.add_widget(c.text(t, f"{closes_name} open, closes in" if closes_name else "Open now, closes in",
@@ -255,15 +253,12 @@ def home(app, page):
     timeline = Lanes(t, [w for w in windows(s) if not w[5]],
                      [date.fromisoformat(s["today"]).weekday()], s["nowMinute"])
     card.add_widget(timeline)
-    now_label = c.text(t, "", "caption", "muted")
+    now_label = c.text(t, "", "caption", "muted")  # never added to the page: it only drives the marker
     def timeline_now():
         minute = ((s["nowMinute"] * 60 + s["nowEpoch"] % 60 + max(0, app.now_epoch() - s["nowEpoch"])) // 60) % 1440
         timeline.set_now(minute)
-        return f"Now {hhmm(minute)} · Colored spans are shared access windows."
-    card.add_widget(now_label)
+        return hhmm(minute)
     app.watch(now_label, timeline_now)
-    card.add_widget(c.text(t, f"Apps protected: {len(s['selected'])}. App-specific windows appear in Schedule.",
-                           "caption", "muted"))
     page.add_widget(card)
     pool_list = pools(s)
     if pool_list:
@@ -279,7 +274,6 @@ def home(app, page):
         left = c.text(t, "", "title", bold=True)
         card.add_widget(left)
         app.watch(left, until(app, "sessionEnd", ""))
-        card.add_widget(c.text(t, "left, then the app is blocked again.", "caption", "muted"))
         page.add_widget(card)
 
     if s.get("cooldownEnd", 0) and s["cooldownEnd"] > app.now_epoch():
@@ -288,14 +282,11 @@ def home(app, page):
         left = c.text(t, "", "title", bold=True)
         card.add_widget(left)
         app.watch(left, until(app, "cooldownEnd", ""))
-        card.add_widget(c.text(t, "Emergency access returns when this reaches zero.", "caption", "muted"))
         page.add_widget(card)
 
     if s["selected"]:
         page.add_widget(c.button(t, "Extend focus lock" if s["restrictEnd"] else "Restrict me now",
                                  on_press=lambda: restrict_sheet(app)))
-    else:
-        page.add_widget(c.text(t, "Protect at least one app to use Restrict me now.", "caption", "muted"))
     pending(app, page)
     if s["activated"] and getattr(app, "history_ready", False):  # always the last thing on Home
         streak, best = emergency_free(s["stats"], date.fromisoformat(s["today"]), s["activated"])

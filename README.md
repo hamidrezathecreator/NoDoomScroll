@@ -85,6 +85,13 @@ Crash fixes: the UI now talks to the enforcement process through an unstable pro
 killing that process no longer kills the UI with it. Opening a settings screen the phone does not have
 falls back instead of raising. Any other error inside a screen or callback is logged and survived.
 
+## Updating over an installed copy
+Android updates an app in place only if the new APK is signed with the same key as the installed one, otherwise it
+says "App not installed as package conflicts with an existing package". Every build now uses the fixed key in
+signing/debug.keystore (installed by hook.py), so builds update over each other. This is the debug key: it protects
+nothing, it only keeps the signature the same. The first install of a build signed with it needs the old copy
+removed once; after that, updates keep your data. After a fresh install, run the adb grant for auto-enable again.
+
 ## Build
 See BUILD.md (GitHub Actions needs no installs). On Linux or WSL with JDK 17:
     pip install buildozer==1.6.0 cython

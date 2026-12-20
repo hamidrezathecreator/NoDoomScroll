@@ -21,4 +21,12 @@ assert "JavaVersion.VERSION_21" in hook.patch_gradle("JavaVersion.VERSION_21")
 gradle = hook.patch_gradle("sourceCompatibility JavaVersion.VERSION_1_8")
 assert "abortOnError true" in gradle and "'NewApi', 'InlinedApi'" in gradle
 assert hook.patch_gradle(gradle) == gradle
-print("hook: 10 checks passed")
+import tempfile
+with tempfile.TemporaryDirectory() as home:
+    first = hook.pin_debug_key(home)
+    assert first.read_bytes() == (hook.ROOT / "signing" / "debug.keystore").read_bytes(), "pinned key must be installed"
+    first.write_bytes(b"some other key")
+    hook.pin_debug_key(home)
+    assert first.read_bytes() == (hook.ROOT / "signing" / "debug.keystore").read_bytes(), "a different key must be replaced"
+    assert first.with_name("debug.keystore.bak").read_bytes() == b"some other key", "the old key must be kept as a backup"
+print("hook: 13 checks passed")

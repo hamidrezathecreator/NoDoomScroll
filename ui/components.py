@@ -119,8 +119,8 @@ def status_card(t, protected, fix=None, detail="Accessibility service is off."):
     card = Card(t)
     color = "success" if protected else "error"
     card.add_widget(text(t, "● Protected" if protected else "▲ Not protected", "title", color, True))
-    card.add_widget(text(t, "Blocking is active." if protected else detail,
-                         color="muted"))
+    if not protected:
+        card.add_widget(text(t, detail, color="muted"))
     if fix:
         card.add_widget(button(t, "Fix", on_press=fix))
     return card

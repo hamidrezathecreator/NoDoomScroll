@@ -93,7 +93,23 @@ def patch_gradle(text):
     return text
 
 
+def pin_debug_key(home=None):
+    """Android only updates an app in place when the new APK is signed with the same key as the installed one.
+    A debug build otherwise gets a new random key on every clean build machine, so each APK then fails to install
+    over the last with "package conflicts with an existing package". Every build here uses signing/debug.keystore."""
+    key = ROOT / "signing" / "debug.keystore"
+    if not key.exists():
+        raise RuntimeError("signing/debug.keystore is missing: builds would not update over each other")
+    target = Path(home or Path.home()) / ".android" / "debug.keystore"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists() and target.read_bytes() != key.read_bytes():
+        shutil.copyfile(target, target.with_name("debug.keystore.bak"))
+    shutil.copyfile(key, target)
+    return target
+
+
 def before_apk_assemble(toolchain):
+    pin_debug_key()
     # p4a runs this from the dist directory, just before Gradle
     main = Path("src/main")
     manifest = main / "AndroidManifest.xml"
