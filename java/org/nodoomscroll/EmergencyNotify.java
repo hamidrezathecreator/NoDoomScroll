@@ -30,13 +30,11 @@ final class EmergencyNotify {
     /** Called from the service tick with the core lock held. Posts, updates or cancels the notification. */
     static void sync(Context context, Core core, String app, Decision why, Instant now) {
         try {
-            NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null || app == null || why != Decision.BLOCKED_OUTSIDE_WINDOW || !nm.areNotificationsEnabled()
-                    || core.engine.cooldownRemaining(now) > 0) {
+            var engine = core.engine;
+            if (app == null || why != Decision.BLOCKED_OUTSIDE_WINDOW || engine.cooldownRemaining(now) > 0) {
                 cancel(context);
                 return;
             }
-            var engine = core.engine;
             long elapsed = SystemClock.elapsedRealtime();
             String waiting = engine.waitingApp();
             long waitEnd = engine.waitEndElapsed();
@@ -56,6 +54,11 @@ final class EmergencyNotify {
             }
             String key = app + "|" + state;
             if (key.equals(lastKey)) return;
+            NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null || !nm.areNotificationsEnabled()) {
+                cancel(context);
+                return;
+            }
             if (state.startsWith("ready:")) readyRequest = UUID.randomUUID().toString();
             lastKey = key;
             nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Emergency access",

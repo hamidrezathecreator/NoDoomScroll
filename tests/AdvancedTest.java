@@ -251,6 +251,45 @@ public final class AdvancedTest {
         Codec.load(Codec.save(e, new TrustedClock()), copy, new TrustedClock());
         check("locks survive restart", copy.settings.locks().get(1).start() == 1320
                 && copy.settings.locks().get(1).end() == 420);
+
+        // The indexed lock week matches the minute-by-minute definition, including wrapping and touching locks.
+        var odd = new Window(1200, 180, 0b0101010, true);   // Tue/Thu/Sat 20:00-03:00
+        var morning = new Window(180, 360, 0b1010101, true); // Mon/Wed/Fri 03:00-06:00
+        var sunday = new Window(1380, 60, 0b0000001, true); // Sunday 23:00-01:00
+        var disabled = new Window(0, 720, 127, false);
+        Engine indexed = engine("com.ig");
+        indexed.settings = new Settings(true, indexed.settings.apps(), Collections.emptyMap(), 10, 0, 0,
+                Collections.emptyMap(), Collections.emptyMap(), Map.of(1, odd, 2, morning, 3, sunday, 4, disabled), 0);
+        LocalDateTime start = LocalDateTime.parse("2026-12-14T00:00"); // Monday
+        for (int minute = 0; minute < 7 * 1440; minute += 7) {
+            LocalDateTime local = start.plusMinutes(minute);
+            Instant instant = local.atZone(Z).toInstant();
+            boolean covered = false;
+            for (Window w : indexed.settings.locks().values()) covered |= w.contains(local);
+            check("indexed lock matches window at " + local, indexed.isLocked(instant, Z) == covered);
+            if (covered) {
+                int expected = 1;
+                while (expected <= 7 * 1440) {
+                    LocalDateTime probe = local.plusMinutes(expected);
+                    boolean stillLocked = false;
+                    for (Window w : indexed.settings.locks().values()) stillLocked |= w.contains(probe);
+                    if (!stillLocked) break;
+                    expected++;
+                }
+                Instant end = indexed.lockEnd(instant, Z);
+                check("indexed lock end matches at " + local,
+                        expected > 7 * 1440 ? end == Instant.MAX
+                                : end.equals(local.plusMinutes(expected).atZone(Z).toInstant()));
+            } else {
+                check("unlocked minute has no lock end", indexed.lockEnd(instant, Z) == null);
+            }
+        }
+        // Adjacent touching locks merge even when they are separate windows.
+        Engine touch = engine("com.ig");
+        touch.settings = new Settings(true, touch.settings.apps(), Collections.emptyMap(), 10, 0, 0,
+                Collections.emptyMap(), Collections.emptyMap(),
+                Map.of(1, new Window(1320, 0, 127, true), 2, new Window(0, 360, 127, true)), 0);
+        check("midnight-touching locks merge", at("2026-12-15T06:00").equals(touch.lockEnd(at("2026-12-14T23:00"), Z)));
     }
 
     private static void gapsAndStreaks() {
@@ -264,12 +303,68 @@ public final class AdvancedTest {
         check("not quiet today gives zero", Streaks.current(today, 10, d -> !d.equals(today)) == 0);
     }
 
+    /** Reference minute-by-minute loosening check for windows only (same apps/budget/limits/etc.). */
+    private static boolean referenceWindowLoosening(Settings before, Settings after) {
+        Set<String> scopes = new HashSet<>();
+        for (Window w : before.windows().values()) scopes.addAll(w.apps());
+        for (Window w : after.windows().values()) scopes.addAll(w.apps());
+        scopes.add(null);
+        LocalDateTime monday = LocalDateTime.of(2024, 1, 1, 0, 0);
+        for (String app : scopes) {
+            boolean ownBefore = app != null && before.windows().values().stream().anyMatch(w -> w.apps().contains(app));
+            boolean ownAfter = app != null && after.windows().values().stream().anyMatch(w -> w.apps().contains(app));
+            for (int i = 0; i < 7 * 1440; i++) {
+                LocalDateTime t = monday.plusMinutes(i);
+                boolean was = false, now = false;
+                for (Window w : before.windows().values())
+                    was |= (ownBefore ? w.apps().contains(app) : w.apps().isEmpty()) && w.contains(t);
+                for (Window w : after.windows().values())
+                    now |= (ownAfter ? w.apps().contains(app) : w.apps().isEmpty()) && w.contains(t);
+                if (now && !was) return true;
+            }
+        }
+        return false;
+    }
+
+    private static void looseningIndex() {
+        Set<String> apps = new HashSet<>(Arrays.asList("com.ig", "com.yt"));
+        var shared = new Window(600, 720, 1, true); // Mon 10:00-12:00
+        var night = new Window(1320, 120, 127, true); // 22:00-02:00 daily
+        var weekend = new Window(540, 1020, 96, true, Collections.singleton("com.ig"));
+        var off = new Window(0, 720, 127, false);
+        Settings base = new Settings(true, apps, Map.of(1, shared), 10, 0, 0);
+        Settings[][] pairs = {
+                {base, new Settings(true, apps, Map.of(1, shared, 2, night), 10, 0, 0)},
+                {base, new Settings(true, apps, Map.of(1, shared, 2, weekend), 10, 0, 0)},
+                {base, new Settings(true, apps, Map.of(1, shared, 2, off), 10, 0, 0)},
+                {new Settings(true, apps, Map.of(1, shared, 2, night), 10, 0, 0), base},
+                {new Settings(true, apps, Map.of(1, shared, 2, weekend), 10, 0, 0),
+                        new Settings(true, apps, Map.of(1, shared, 2, new Window(540, 1020, 127, true,
+                                Collections.singleton("com.ig"))), 10, 0, 0)},
+                {new Settings(true, apps, Map.of(1, shared, 2, weekend), 10, 0, 0),
+                        new Settings(true, apps, Map.of(1, shared, 2, new Window(600, 1020, 96, true,
+                                Collections.singleton("com.ig"))), 10, 0, 0)},
+        };
+        for (Settings[] pair : pairs) {
+            boolean expected = referenceWindowLoosening(pair[0], pair[1]);
+            check("indexed loosening matches window rules " + pair[0].windows() + " -> " + pair[1].windows(),
+                    pair[0].loosenedBy(pair[1]) == expected);
+        }
+        // Locks use the same indexed week; removing one always frees locked minutes (loosening).
+        Settings locked = new Settings(true, apps, Collections.emptyMap(), 10, 0, 0,
+                Collections.emptyMap(), Collections.emptyMap(), Map.of(1, night), 0);
+        Settings unlocked = new Settings(true, apps, Collections.emptyMap(), 10, 0, 0);
+        check("removing a scheduled lock is loosening", locked.loosenedBy(unlocked));
+        check("adding a scheduled lock is tightening", !unlocked.loosenedBy(locked));
+    }
+
     public static void main(String[] args) throws Exception {
         scopedWindows();
         pools();
         cooldown();
         scheduledLocks();
         gapsAndStreaks();
+        looseningIndex();
         System.out.println("Advanced: " + checks + " checks passed");
     }
 }

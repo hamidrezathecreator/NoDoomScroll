@@ -74,6 +74,29 @@ Devices: Android 10, 13, 15, 16, 17, Samsung, Xiaomi: none recorded.
   responsive and recovers when the service reconnects. Confirm failed app-list loads retry as well.
 - No APK build, device run, or ANR/crash log from the affected phone was available for these fixes.
 
+## Service stability checks (21 Dec 2026)
+
+Rebuild and install the signed APK over the existing copy (version 0.0.6), keeping app data. On the phone:
+
+1. Open a protected app outside its window. The block screen must respond immediately; tap Leave,
+   Emergency access, and a duration button several times quickly. The wait countdown must appear, then
+   the 1/2/5 minute choices once (not flicker/rebuild), and choosing a duration must unlock the app.
+2. Create a scheduled focus lock (for example 22:00–07:00) and repeat. The phone must stay responsive,
+   Home/Settings must not lag, and the block screen must say the app is locked.
+3. Use split-screen and picture-in-picture with a blocked app. The PiP cover must appear and the app
+   must stay blocked; switching apps quickly must not leave a stale cover.
+4. Reboot with protection on. Open the app: Accessibility settings must not say "malfunctioning", and
+   protection must return without the warning notification flashing. If the service is marked crashed
+   and `WRITE_SECURE_SETTINGS` was granted over adb, opening NoDoomScroll or waiting for the 15-minute
+   check should bring it back automatically; without the grant, toggle it in Accessibility settings.
+5. Leave the phone idle overnight on Samsung/Xiaomi: the service should stay connected and the
+   diagnostics report should show CONNECTED without repeated WINDOWS_UNAVAILABLE/EVALUATION_FAILED.
+6. Kill only `org.nodoomscroll:enforcement` on a debug build; the UI must stay responsive and recovery
+   must reconnect the service.
+
+Automated: all portable checks (including 2958 advanced checks), Android API 35 compilation, Kivy smoke
+tests at 1x and 1.3x text, and an ad-hoc app-list icon load pass. No phone was attached.
+
 ## Accessibility connection checks (20 Dec 2026)
 Automated: 11 new gate checks in ReliabilityTest; all Java compiles against the Android API (33 stubs);
 Kivy smoke tests pass at 1x and 1.3x text. The service's threading itself is not unit-tested.

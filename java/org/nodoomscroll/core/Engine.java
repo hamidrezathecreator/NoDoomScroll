@@ -108,30 +108,39 @@ public class Engine {
     // Week bitmap per scope: shared (key null) plus one per scoped app. Rebuilt when settings change.
     private Settings weekFor;
     private final Map<String, BitSet> weeks = new HashMap<>();
+    private Set<String> scopedApps;
 
     private BitSet weekFor(String app) {
-        if (weekFor != settings) { weeks.clear(); weekFor = settings; }
-        boolean own = settings.windows().values().stream().anyMatch(window -> window.apps().contains(app));
+        if (weekFor != settings) {
+            weeks.clear();
+            weekFor = settings;
+            scopedApps = new HashSet<>();
+            for (Window window : settings.windows().values()) scopedApps.addAll(window.apps());
+        }
+        boolean own = app != null && scopedApps.contains(app);
         return weeks.computeIfAbsent(own ? app : null, this::buildWeek);
     }
 
     private BitSet buildWeek(String app) {
         var bits = new BitSet(7 * 1440);
         for (Window window : settings.windows().values()) {
-            if (!window.enabled() || !(app == null ? window.apps().isEmpty() : window.apps().contains(app))) continue;
-            for (int day = 0; day < 7; day++) {
-                if ((window.days() & (1 << day)) == 0) continue;
-                int start = day * 1440 + window.start();
-                if (window.end() > window.start()) {
-                    bits.set(start, day * 1440 + window.end());
-                } else {
-                    bits.set(start, (day + 1) * 1440);
-                    int nextDay = (day + 1) % 7 * 1440;
-                    bits.set(nextDay, nextDay + window.end());
-                }
-            }
+            if (!(app == null ? window.apps().isEmpty() : window.apps().contains(app))) continue;
+            Settings.addWindow(bits, window);
         }
         return bits;
+    }
+
+    private Settings lockWeekFor;
+    private BitSet lockWeek;
+
+    /** Week bitmap of scheduled lock coverage, rebuilt only when settings change. */
+    private BitSet lockWeek() {
+        if (lockWeekFor != settings) {
+            lockWeekFor = settings;
+            lockWeek = new BitSet(7 * 1440);
+            for (Window w : settings.locks().values()) Settings.addWindow(lockWeek, w);
+        }
+        return lockWeek;
     }
 
     private boolean openAt(LocalDateTime t, String app) {
@@ -245,17 +254,22 @@ public class Engine {
     private Instant scheduledLockEnd(Instant now, ZoneId zone) {
         if (settings.locks().isEmpty()) return null;
         var t = LocalDateTime.ofInstant(now, zone).withSecond(0).withNano(0);
-        int minute = (t.getDayOfWeek().getValue() - 1) * 1440 + t.getHour() * 60 + t.getMinute();
-        if (!lockAt(t)) return null;
+        int index = (t.getDayOfWeek().getValue() - 1) * 1440 + t.getHour() * 60 + t.getMinute();
+        BitSet week = lockWeek();
+        if (!week.get(index)) return null;
         // Walk forward while covered; wrap at week end (a full-week lock never ends).
-        for (int i = 1; i <= 7 * 1440; i++) {
-            if (!lockAt(t.plusMinutes(i))) return t.plusMinutes(i).atZone(zone).toInstant();
+        int length = 7 * 1440;
+        int next = week.nextClearBit(index + 1);
+        if (next >= length) {
+            int first = week.nextClearBit(0);
+            if (first >= length) return Instant.MAX; // covers the whole week
+            next = length + first;
         }
-        return Instant.MAX; // covers the whole week
+        return t.plusMinutes(next - index).atZone(zone).toInstant();
     }
 
     private boolean lockAt(LocalDateTime t) {
-        return settings.locks().values().stream().anyMatch(w -> w.contains(t));
+        return lockWeek().get((t.getDayOfWeek().getValue() - 1) * 1440 + t.getHour() * 60 + t.getMinute());
     }
 
     /** Whether a lock (manual or scheduled) is active now. */

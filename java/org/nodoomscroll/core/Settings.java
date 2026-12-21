@@ -140,15 +140,28 @@ public record Settings(boolean on, Set<String> apps, Map<Integer, Window> window
 
     /** Every minute of the week covered by the windows that apply to `app` (own windows override shared). */
     private BitSet allowedFor(String app) {
-        var bits = new BitSet();
-        var monday = java.time.LocalDateTime.of(2024, 1, 1, 0, 0);
+        var bits = new BitSet(7 * 1440);
         boolean own = app != null && windows.values().stream().anyMatch(w -> w.apps().contains(app));
-        for (int i = 0; i < 7 * 1440; i++) {
-            var t = monday.plusMinutes(i);
-            if (windows.values().stream().anyMatch(w -> (own ? w.apps().contains(app) : w.apps().isEmpty()) && w.contains(t)))
-                bits.set(i);
+        for (Window w : windows.values()) {
+            if (own ? w.apps().contains(app) : w.apps().isEmpty()) addWindow(bits, w);
         }
         return bits;
+    }
+
+    /** Sets every minute covered by one enabled window in a Monday-based week bitmap. */
+    static void addWindow(BitSet bits, Window w) {
+        if (!w.enabled()) return;
+        for (int day = 0; day < 7; day++) {
+            if ((w.days() & (1 << day)) == 0) continue;
+            int start = day * 1440 + w.start();
+            if (w.end() > w.start()) {
+                bits.set(start, day * 1440 + w.end());
+            } else {
+                bits.set(start, (day + 1) * 1440);
+                int nextDay = (day + 1) % 7 * 1440;
+                bits.set(nextDay, nextDay + w.end());
+            }
+        }
     }
 
     boolean loosenedBy(Settings n) {
@@ -188,12 +201,8 @@ public record Settings(boolean on, Set<String> apps, Map<Integer, Window> window
     }
 
     private BitSet lockAllowed(Settings s) {
-        var bits = new BitSet();
-        var monday = java.time.LocalDateTime.of(2024, 1, 1, 0, 0);
-        for (int i = 0; i < 7 * 1440; i++) {
-            var t = monday.plusMinutes(i);
-            if (s.locks.values().stream().anyMatch(x -> x.contains(t))) bits.set(i);
-        }
+        var bits = new BitSet(7 * 1440);
+        for (Window w : s.locks.values()) addWindow(bits, w);
         return bits;
     }
 }

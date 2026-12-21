@@ -4,6 +4,7 @@ import android.content.*;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -22,6 +23,9 @@ public class Bridge extends ContentProvider {
         } catch (RuntimeException failure) {
             Diagnostics.record(getContext(), Event.REQUEST_FAILED, failure);
             throw failure;
+        } catch (Throwable failure) { // never let an Error kill the enforcement process
+            Diagnostics.record(getContext(), Event.REQUEST_FAILED, failure);
+            throw new RuntimeException(failure);
         }
     }
 
@@ -41,9 +45,11 @@ public class Bridge extends ContentProvider {
     }
 
     private Bundle dispatch(String method, String arg, Bundle in) {
+        if (method == null) method = "";
         if (method.equals("health")) return health();
         if (method.equals("enable")) {
             Health.autoEnable(getContext());
+            Health.recoverIfNeeded(getContext());
             return health();
         }
         if (method.equals("diagnostics")) {
@@ -55,6 +61,13 @@ public class Bridge extends ContentProvider {
         Bundle out = new Bundle();
         if (in == null) in = new Bundle();
         if (method.equals("apps")) loadApps(core, out);
+        boolean wantsStats = method.equals("apps") || method.equals("stats");
+        Bundle healthState = health();
+        boolean advanced = Health.advancedProtection(getContext());
+        boolean notifications = ((android.app.NotificationManager) getContext()
+                .getSystemService(Context.NOTIFICATION_SERVICE)).areNotificationsEnabled();
+        Instant statsNow = null;
+        ArrayList<String> statsApps = null;
         synchronized (core) {
             var engine = core.engine;
             var now = core.now(); // read once; each read costs a settings lookup
@@ -121,9 +134,6 @@ public class Bridge extends ContentProvider {
             } else if (method.equals("baseline") && prefs().getString("baseline", "").isEmpty()) { // arg: start or skip
                 prefs().edit().putString("baseline", arg.equals("start")
                         ? now.toString() : "skipped").apply();
-            } else if (method.equals("apps") || method.equals("stats")) {
-                out.putStringArrayList("stats", core.store.rows());
-                out.putStringArrayList("gaps", gaps(core, engine, now, zone));
             }
             out.putString("error", error);
             out.putString("theme", prefs().getString("theme", "dark"));
@@ -164,12 +174,12 @@ public class Bridge extends ContentProvider {
             if (began.startsWith("2"))
                 out.putInt("baselineDay", 1 + (int) java.time.Duration.between(
                         java.time.Instant.parse(began), now).toDays());
-            out.putBoolean("advanced", Health.advancedProtection(getContext()));
-            out.putAll(health());
+            out.putBoolean("advanced", advanced);
+            out.putAll(healthState);
             boolean locked = engine.isLocked(now, zone);
-            out.putBoolean("protected", out.getBoolean("healthy")
+            out.putBoolean("protected", healthState.getBoolean("healthy")
                     && (engine.settings.on() || locked)
-                    && !engine.faulted && !out.getBoolean("advanced"));
+                    && !engine.faulted && !advanced);
             out.putBoolean("faulted", engine.faulted);
             out.putStringArrayList("selected", new ArrayList<>(engine.settings.apps()));
             out.putInt("remaining", engine.remaining(now, zone));
@@ -188,7 +198,7 @@ public class Bridge extends ContentProvider {
             out.putBoolean("stoic", prefs().getBoolean("stoic", true));
             out.putInt("nowMinute", here.getHour() * 60 + here.getMinute());
             out.putString("today", here.toLocalDate().toString());
-            out.putBoolean("enabled", Health.enabled(getContext()));
+            out.putBoolean("enabled", healthState.getBoolean("enabled"));
             var closes = engine.closesAt(now, zone);
             out.putString("closes", closes == null ? "" : clock.format(closes));
             out.putString("closesApp", engine.closesApp());
@@ -211,21 +221,30 @@ public class Bridge extends ContentProvider {
             out.putString("trial", trial != null && now.isBefore(trial) ? clock.format(trial.atZone(zone)) : "");
             out.putString("activated", trial == null ? ""
                     : trial.minus(java.time.Duration.ofHours(72)).atZone(zone).toLocalDate().toString());
-            out.putBoolean("notifications", ((android.app.NotificationManager) getContext()
-                    .getSystemService(Context.NOTIFICATION_SERVICE)).areNotificationsEnabled());
-            StatusWidget.capture(getContext(), core);
+            out.putBoolean("notifications", notifications);
             out.putLong("stateObserved", SystemClock.elapsedRealtimeNanos());
+            if (wantsStats) {
+                statsNow = now;
+                statsApps = new ArrayList<>(engine.settings.apps());
+            }
         }
+        if (statsNow != null) { // SQLite reads stay outside the engine lock
+            out.putStringArrayList("stats", core.store.rows());
+            out.putStringArrayList("gaps", gaps(core, statsApps, statsNow, ZoneId.systemDefault()));
+        }
+        try {
+            StatusWidget.captureLater(getContext());
+        } catch (RuntimeException ignored) { } // widget updates must not fail a state request
         return out;
     }
 
     /** "app\tlongest gap in seconds this week" for protected apps with opens in the last 7 days. */
-    private static ArrayList<String> gaps(Core core, org.nodoomscroll.core.Engine engine,
-                                          java.time.Instant now, ZoneId zone) {
+    private static ArrayList<String> gaps(Core core, java.util.List<String> apps,
+                                          Instant now, ZoneId zone) {
         var out = new ArrayList<String>();
         long weekStart = now.atZone(zone).toLocalDate().minusDays(6).atStartOfDay(zone).toInstant().toEpochMilli();
         long nowMs = now.toEpochMilli();
-        for (String app : engine.settings.apps()) {
+        for (String app : apps) {
             long[] times = core.store.opensSince(app, weekStart);
             if (times.length == 0) continue;
             long gap = org.nodoomscroll.core.Gaps.longest(times, weekStart, nowMs);
@@ -254,11 +273,11 @@ public class Bridge extends ContentProvider {
     private void loadApps(Core core, Bundle out) {
         var pm = getContext().getPackageManager();
         var list = new ArrayList<String>();
+        Set<String> exempt;
+        synchronized (core) { exempt = core.exemptSnapshot(); }
         for (var resolved : pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN)
                 .addCategory(Intent.CATEGORY_LAUNCHER), 0)) {
-            synchronized (core) {
-                if (core.engine.isExempt(resolved.activityInfo.packageName)) continue;
-            }
+            if (exempt.contains(resolved.activityInfo.packageName)) continue;
             list.add(resolved.activityInfo.packageName + "\t" + resolved.loadLabel(pm) + "\t" + icon(pm, resolved));
         }
         out.putStringArrayList("apps", list);
@@ -266,9 +285,7 @@ public class Bridge extends ContentProvider {
         var web = new Intent(Intent.ACTION_VIEW, Uri.parse("https://"))
                 .addCategory(Intent.CATEGORY_BROWSABLE);
         for (var resolved : pm.queryIntentActivities(web, android.content.pm.PackageManager.MATCH_ALL)) {
-            synchronized (core) {
-                if (core.engine.isExempt(resolved.activityInfo.packageName)) continue;
-            }
+            if (exempt.contains(resolved.activityInfo.packageName)) continue;
             if (!browsers.contains(resolved.activityInfo.packageName)) browsers.add(resolved.activityInfo.packageName);
         }
         out.putStringArrayList("browsers", browsers);

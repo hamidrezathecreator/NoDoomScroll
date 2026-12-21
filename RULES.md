@@ -68,7 +68,7 @@ Numbers are spec sections. Run: javac -d out java/org/nodoomscroll/core/*.java t
 - Widget registration, new widget ids (countdown timer, no check-age), themed drawables, 10-token palettes,
   emergency receiver: tests/feature_resources_test.py
 
-## Round 4 rules (tests/AdvancedTest.java, 69 checks)
+## Round 4 rules (tests/AdvancedTest.java, 2958 checks including the indexed-week equivalence checks)
 Run: javac -d out java/org/nodoomscroll/core/*.java tests/AdvancedTest.java && java -cp out org.nodoomscroll.core.AdvancedTest
 
 Per-app schedules: own windows override shared; disabled own window leaves the app blocked; adding a

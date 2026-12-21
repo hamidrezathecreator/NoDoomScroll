@@ -106,8 +106,12 @@ class Shell(App):
             Animation(opacity=1, duration=.18, t="out_quad").start(self.page)
 
     def signature(self):
-        """Everything the screen is built from, except values that tick without changing what is shown."""
-        return (tuple(sorted((key, tuple(value) if isinstance(value, list) else value)
+        """Everything the screen is built from, except values that tick without changing what is shown.
+        Large cached lists are compared by identity/length so hashing hundreds of stat rows on every
+        health reply cannot stall the UI thread."""
+        big = ("apps", "browsers", "stats", "gaps")
+        return (tuple(sorted((key, (len(value), id(value)) if key in big and isinstance(value, list)
+                             else tuple(value) if isinstance(value, list) else value)
                              for key, value in self.state.items() if key not in VOLATILE)),
                 self.theme, self.apps_ready, self.history_ready,
                 getattr(self, "request_error", ""), getattr(self, "diagnostic_message", ""))

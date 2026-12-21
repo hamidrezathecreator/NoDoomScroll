@@ -7,7 +7,7 @@ from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.clock import Clock
 from kivy.core.window import Window
-from kivy.uix.image import Image
+from kivy.uix.image import AsyncImage
 from kivy.uix.modalview import ModalView
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.widget import Widget
@@ -314,8 +314,8 @@ def app_list(app, page):
             name, icon = known[p]
             line = c.app_row(t, name, p + (" · browser" if p in browsers else ""), p in chosen)
             line.children[0].changed = lambda on, p=p: toggle(p, on)
-            if icon:
-                line.add_widget(Image(source=icon, size_hint_x=None, width=dp(36)), index=len(line.children))
+            if icon:  # decoded off the UI thread so a long app list cannot freeze input
+                line.add_widget(AsyncImage(source=icon, size_hint_x=None, width=dp(36)), index=len(line.children))
             listing.add_widget(line)
             if p in chosen or p in limits:
                 cap = limits.get(p)

@@ -35,7 +35,7 @@ final class Quotes {
     private static File file(Context c) { return new File(c.getFilesDir(), "app/ui/quotes.json"); }
 
     /** Cheap to call often: it reads the file only while the built-in lines are in use. */
-    Quote pick(Context context) {
+    synchronized Quote pick(Context context) {
         if (!fromFile) load(context);
         int i = random.nextInt(list.size());
         if (list.size() > 1 && i == last) i = (i + 1) % list.size();

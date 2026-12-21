@@ -3,17 +3,18 @@
 Android app blocker: Java enforcement, Python/Kivy screens. Specification in SPEC.md, rule tests in RULES.md.
 
 ## State
-Checked on Windows (20 Dec 2026), not on a phone:
-- 68 engine checks, 393 reliability checks, 76 feature checks and 69 advanced checks pass, covering limits,
-  groups, reminders, per-app schedules, budget pools, cooldown, scheduled focus locks, heartbeat/session
-  transitions, diagnostics, atomic state loading, every truncated prefix of a saved state, and legacy state
-  compatibility (versions 1 to 3).
+Checked on Windows (21 Dec 2026), not on a phone:
+- 68 engine checks, 412 reliability checks, 76 feature checks and 2958 advanced checks pass, covering limits,
+  groups, reminders, per-app schedules, budget pools, cooldown, scheduled focus locks (including a
+  minute-by-minute equivalence check for the indexed week), heartbeat/session transitions, diagnostics,
+  atomic state loading, every truncated prefix of a saved state, and legacy state compatibility (versions
+  1 to 3).
 - Background request/recovery and health-label tests pass, along with comparison (22 checks), contrast, and build-hook checks.
 - All Java compiles with `javac --release 17` against Google's locally installed Android API 35 SDK.
 - Real Kivy UI smoke tests render setup, app tabs, and feature sheets in all five themes, at normal and 1.3x font scale.
 - Widget resources and the patched manifest compile and link with Android's AAPT2.
 
-Round 2 changes (wheels, focus lock, countdowns, quotes, async app list), round 3 (Stoic quotes with a Settings toggle, block-screen spacing) and round 4 (widget rebuild, per-app schedules, budget pools, cooldown, scheduled focus locks, stats nudges and streaks, emergency notification) are described in CHANGES.md.
+Round 2 changes (wheels, focus lock, countdowns, quotes, async app list), round 3 (Stoic quotes with a Settings toggle, block-screen spacing), round 4 (widget rebuild, per-app schedules, budget pools, cooldown, scheduled focus locks, stats nudges and streaks, emergency notification) and the 21 Dec service-stability fixes (main-thread overlay, indexed lock week, crash recovery, faster state requests) are described in CHANGES.md.
 
 Not checked locally: no APK built, nothing run on a device or emulator. Android service/overlay behavior
 and compatibility lint on the generated Gradle project still need the Android build and phone checks.

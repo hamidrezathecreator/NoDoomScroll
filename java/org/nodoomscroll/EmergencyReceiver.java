@@ -21,7 +21,8 @@ public class EmergencyReceiver extends BroadcastReceiver {
         Runnable job = () -> {
             try {
                 handle(context, intent);
-            } catch (RuntimeException | LinkageError failure) { // uncaught on this thread would end the whole process
+                BlockerService.refresh(); // show the wait/session on the block screen without waiting for the next tick
+            } catch (Throwable failure) { // uncaught on this thread would end the whole process
                 Diagnostics.record(context, org.nodoomscroll.core.DiagnosticLog.Event.REQUEST_FAILED, failure);
             } finally {
                 result.finish();

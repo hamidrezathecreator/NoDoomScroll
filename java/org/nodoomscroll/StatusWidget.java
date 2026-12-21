@@ -30,6 +30,7 @@ public class StatusWidget extends AppWidgetProvider {
             task -> new Thread(task, "NoDoomScroll-widget"));
     private static final java.util.concurrent.atomic.AtomicBoolean renderQueued = new java.util.concurrent.atomic.AtomicBoolean();
     private static final java.util.concurrent.atomic.AtomicBoolean refreshQueued = new java.util.concurrent.atomic.AtomicBoolean();
+    private static final java.util.concurrent.atomic.AtomicBoolean captureQueued = new java.util.concurrent.atomic.AtomicBoolean();
     private static long capturedAt;
     private static org.nodoomscroll.core.Settings capturedSettings;
 
@@ -42,8 +43,28 @@ public class StatusWidget extends AppWidgetProvider {
             capturedAt = elapsed;
             capturedSettings = core.engine.settings;
             update(context);
-        } catch (RuntimeException failure) {
+        } catch (Throwable failure) {
             android.util.Log.w("NoDoomScroll", "Widget snapshot could not update", failure);
+        }
+    }
+
+    /** Refreshes the widget off the request thread so state replies are never delayed by it. */
+    static void captureLater(Context context) {
+        if (!captureQueued.compareAndSet(false, true)) return;
+        Context app = context.getApplicationContext();
+        try {
+            worker.execute(() -> {
+                captureQueued.set(false);
+                try {
+                    Core core = Core.get(app);
+                    synchronized (core) { capture(app, core); }
+                } catch (Throwable failure) {
+                    android.util.Log.w("NoDoomScroll", "Widget capture could not complete", failure);
+                }
+            });
+        } catch (RuntimeException failure) {
+            captureQueued.set(false);
+            android.util.Log.w("NoDoomScroll", "Widget capture could not queue", failure);
         }
     }
 
@@ -147,7 +168,7 @@ public class StatusWidget extends AppWidgetProvider {
             renderQueued.set(false);
             try {
                 render(app);
-            } catch (RuntimeException failure) {
+            } catch (Throwable failure) {
                 android.util.Log.w("NoDoomScroll", "Widget could not update", failure);
             }
         });
@@ -283,7 +304,7 @@ public class StatusWidget extends AppWidgetProvider {
                 Core core = Core.get(app);
                 synchronized (core) { captureSnapshot(app, core); }
                 render(app);
-            } catch (RuntimeException failure) {
+            } catch (Throwable failure) {
                 android.util.Log.w("NoDoomScroll", "Widget refresh could not complete", failure);
             } finally {
                 refreshQueued.set(false);

@@ -87,7 +87,16 @@ final class Core {
 
     private static String zone0() { return ZoneId.systemDefault().getId(); }
 
-    int boot() { return Global.getInt(context.getContentResolver(), Global.BOOT_COUNT, 0); }
+    /** Boot count is constant for the lifetime of this process. */
+    private int bootCount = -1;
+
+    int boot() {
+        if (bootCount < 0) bootCount = Global.getInt(context.getContentResolver(), Global.BOOT_COUNT, 0);
+        return bootCount;
+    }
+
+    /** A copy of the never-blockable packages, taken while holding this core's lock. */
+    Set<String> exemptSnapshot() { return new HashSet<>(exempt); }
 
     Instant now() {
         Instant now = Instant.ofEpochMilli(clock.now(System.currentTimeMillis(), SystemClock.elapsedRealtime(),

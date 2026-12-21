@@ -212,7 +212,12 @@ class NoDoomScrollApp(Shell):
         return self.motion_on
 
     def maker(self):
-        return autoclass("android.os.Build").MANUFACTURER.lower()
+        if not hasattr(self, "_maker"):
+            try:
+                self._maker = autoclass("android.os.Build").MANUFACTURER.lower()
+            except Exception:
+                self._maker = ""
+        return self._maker
 
     def launch(self, intent, fallback=None):
         """Settings screens differ between phones. A missing one must not crash the app."""
@@ -271,6 +276,13 @@ class NoDoomScrollApp(Shell):
         super().on_resume()
         if time.monotonic() - getattr(self, "apps_requested_at", 0) >= 60:
             self.load_apps()
+
+    def retry_connection(self):
+        """Refresh asks the service process to bring a crashed service back when the phone allows it."""
+        self.request_error = ""
+        self.try_enable()
+        self.poll_health()
+        self.send("state")
 
 
 if __name__ == "__main__":

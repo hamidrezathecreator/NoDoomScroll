@@ -191,11 +191,28 @@ public final class ReliabilityTest {
         check("settings own their collections", settings.apps().contains("app"));
     }
 
+    private static void components() {
+        String pkg = "org.nodoomscroll", cls = "org.nodoomscroll.BlockerService";
+        String flat = pkg + "/" + cls;
+        check("empty setting has no component", !ComponentList.contains(null, pkg, cls)
+                && !ComponentList.contains("", pkg, cls));
+        check("component added to empty setting", ComponentList.add(null, pkg, cls).equals(flat));
+        check("component added after others", ComponentList.add("a/.B", pkg, cls).equals("a/.B:" + flat));
+        check("short form is recognized", ComponentList.contains("a/.B:" + pkg + "/.BlockerService", pkg, cls));
+        check("adding twice keeps one entry", ComponentList.add(flat + ":a/.B", pkg, cls).equals(flat + ":a/.B"));
+        check("removing keeps other services", ComponentList.remove("a/.B:" + flat + ":c/.D", pkg, cls)
+                .equals("a/.B:c/.D"));
+        check("removing last component leaves empty setting", ComponentList.remove(flat, pkg, cls).isEmpty());
+        check("similar package is not removed", ComponentList.remove("org.nodoomscroll.other/" + cls, pkg, cls)
+                .equals("org.nodoomscroll.other/" + cls));
+    }
+
     public static void main(String[] args) throws Exception {
         status();
         gate();
         diagnostics();
         persistence();
+        components();
         System.out.println("Reliability: " + checks + " checks passed");
     }
 }

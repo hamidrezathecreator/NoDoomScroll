@@ -26,7 +26,8 @@ def status_detail(state, sample_age=0, now_epoch=None):
     if not state.get("enabled"):
         return "Accessibility service is off. Enable NoDoomScroll in Accessibility settings."
     if not state.get("connected"):
-        return "Accessibility is enabled, but the service is disconnected. Try turning the service off and on."
+        return ("Accessibility is enabled, but the service is disconnected or malfunctioning. "
+                "Turn it off and on in Accessibility settings, or tap Refresh connection.")
     if (sample_age + max(0, state.get("heartbeatAge", 0)) / 1000 > STALE_SECONDS
             or state.get("serviceState") == "stalled"):
         return "Protection checks have stopped responding. Try turning the accessibility service off and on."

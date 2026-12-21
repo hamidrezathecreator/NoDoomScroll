@@ -6,7 +6,7 @@ source.dir = .
 source.include_exts = py,otf,txt,json,png
 source.exclude_patterns = gallery*
 source.exclude_dirs = shots,tools,java,res,bin,tests,signing
-version = 0.0.5
+version = 0.0.6
 requirements = python3,kivy==2.3.1,pyjnius
 orientation = portrait
 icon.filename = %(source.dir)s/icons/icon.png

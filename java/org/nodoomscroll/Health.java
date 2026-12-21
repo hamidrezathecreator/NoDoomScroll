@@ -30,6 +30,19 @@ public class Health extends BroadcastReceiver {
         return false;
     }
 
+    private static boolean canWrite(Context c) {
+        return c.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    private static final Object WRITE_LOCK = new Object();
+    private static volatile long quietUntil;
+
+    /** True during an intentional service rebind, so the brief unbind does not flash a warning. */
+    static boolean quiet() {
+        return SystemClock.elapsedRealtime() < quietUntil;
+    }
+
     /**
      * Switches the accessibility service on without the person opening Settings. Android only allows this
      * for an app that holds WRITE_SECURE_SETTINGS, which is granted once over adb:
@@ -38,19 +51,83 @@ public class Health extends BroadcastReceiver {
      */
     static boolean autoEnable(Context c) {
         try {
-            if (enabled(c)) return true;
-            if (c.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")
-                    != android.content.pm.PackageManager.PERMISSION_GRANTED) return false;
-            String flat = new ComponentName(c, BlockerService.class).flattenToString();
-            ContentResolver resolver = c.getContentResolver();
-            String on = Secure.getString(resolver, Secure.ENABLED_ACCESSIBILITY_SERVICES);
-            boolean wrote = Secure.putString(resolver, Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                    on == null || on.isEmpty() ? flat : on + ":" + flat);
-            Secure.putInt(resolver, "accessibility_enabled", 1);
-            return wrote && enabled(c);
+            synchronized (WRITE_LOCK) {
+                if (enabled(c)) return true;
+                if (!canWrite(c)) return false;
+                String flat = new ComponentName(c, BlockerService.class).flattenToString();
+                ContentResolver resolver = c.getContentResolver();
+                String on = Secure.getString(resolver, Secure.ENABLED_ACCESSIBILITY_SERVICES);
+                boolean wrote = Secure.putString(resolver, Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                        addComponent(on, c.getPackageName(), BlockerService.class.getName(), flat));
+                Secure.putInt(resolver, "accessibility_enabled", 1);
+                return wrote && enabled(c);
+            }
         } catch (RuntimeException failure) { // SecurityException if the grant was revoked
             android.util.Log.w("NoDoomScroll", "auto-enable not possible", failure);
             return false;
+        }
+    }
+
+    private static String addComponent(String on, String pkg, String cls, String flat) {
+        if (on == null || on.isEmpty()) return flat;
+        if (org.nodoomscroll.core.ComponentList.contains(on, pkg, cls)) return on;
+        return on + ":" + flat;
+    }
+
+    private static String removeComponent(String on, String pkg, String cls) {
+        return org.nodoomscroll.core.ComponentList.remove(on, pkg, cls);
+    }
+
+    /**
+     * Android marks an enabled accessibility service as crashed after its process dies and then never
+     * binds it again until the service is removed from and added back to the enabled list. With
+     * WRITE_SECURE_SETTINGS this forces that rebind. Never call on the main thread (it waits briefly so
+     * the settings observer sees both writes).
+     */
+    static boolean recover(Context c) {
+        try {
+            synchronized (WRITE_LOCK) {
+                if (!canWrite(c)) return false;
+                String pkg = c.getPackageName(), cls = BlockerService.class.getName();
+                String flat = pkg + "/" + cls;
+                ContentResolver resolver = c.getContentResolver();
+                String on = Secure.getString(resolver, Secure.ENABLED_ACCESSIBILITY_SERVICES);
+                if (!org.nodoomscroll.core.ComponentList.contains(on, pkg, cls)) return false;
+                quietUntil = SystemClock.elapsedRealtime() + 8000;
+                String without = removeComponent(on, pkg, cls);
+                if (!Secure.putString(resolver, Secure.ENABLED_ACCESSIBILITY_SERVICES, without)) return false;
+                Secure.putInt(resolver, "accessibility_enabled", 1);
+                try {
+                    Thread.sleep(300);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+                String current = Secure.getString(resolver, Secure.ENABLED_ACCESSIBILITY_SERVICES);
+                boolean wrote = Secure.putString(resolver, Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                        addComponent(current, pkg, cls, flat));
+                Secure.putInt(resolver, "accessibility_enabled", 1);
+                return wrote && enabled(c);
+            }
+        } catch (RuntimeException failure) {
+            android.util.Log.w("NoDoomScroll", "service rebind not possible", failure);
+            return false;
+        }
+    }
+
+    /** Called when the app opens: brings the service back if it was off or crashed and we may write settings. */
+    static void recoverIfNeeded(Context c) {
+        try {
+            if (!enabled(c)) {
+                autoEnable(c);
+                return;
+            }
+            ServiceStatus.Snapshot reading = status.snapshot(SystemClock.elapsedRealtime(), true);
+            if (!canWrite(c) || (reading.connected() && "starting".equals(reading.state()))) return;
+            if (responding(c, 1500)) return;
+            if (recover(c)) responding(c, 2500);
+        } catch (RuntimeException | LinkageError failure) {
+            android.util.Log.w("NoDoomScroll", "service recovery check failed", failure);
         }
     }
 
@@ -139,6 +216,25 @@ public class Health extends BroadcastReceiver {
                 .build()); // silently dropped if notifications are denied
     }
 
+    /**
+     * Makes sure protection is really running, recovering an enabled-but-crashed service when we hold
+     * WRITE_SECURE_SETTINGS. Kept inside the broadcast's eight-second budget.
+     */
+    private static boolean ensureService(Context c) {
+        if (!enabled(c)) {
+            autoEnable(c);
+            return responding(c, 5000);
+        }
+        ServiceStatus.Snapshot reading = status.snapshot(SystemClock.elapsedRealtime(), true);
+        if (reading.connected()) {
+            if (responding(c, 3000)) return true;
+            return recover(c) && responding(c, 3500);
+        }
+        // Enabled but not connected: allow a fresh bind a moment, then force a rebind if possible.
+        if (responding(c, 3000)) return true;
+        return recover(c) && responding(c, 4000);
+    }
+
     @Override
     public void onReceive(Context c, Intent intent) {
         PendingResult result = goAsync();
@@ -155,18 +251,18 @@ public class Health extends BroadcastReceiver {
                 Core core = Core.get(c);
                 boolean wanted, faulted;
                 synchronized (core) {
-                    core.now();
+                    var now = core.now();
                     core.save();
                     wanted = core.engine.settings.on()
-                            || core.engine.isLocked(core.now(), java.time.ZoneId.systemDefault());
+                            || core.engine.isLocked(now, java.time.ZoneId.systemDefault());
                     faulted = core.engine.faulted;
                 }
                 if (wanted) {
-                    autoEnable(c); // after a reboot or update, bring the service back if the phone lets us
-                    if (faulted || !responding(c, 6000)) warn(c);
+                    boolean running = ensureService(c); // also brings the service back after reboot or a crash
+                    if (faulted || !running) warn(c);
                     else ((NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE)).cancel(1);
                 }
-            } catch (RuntimeException | LinkageError failure) {
+            } catch (Throwable failure) {
                 Diagnostics.record(c, Event.HEALTH_FAILED, failure);
                 android.util.Log.e("NoDoomScroll", "health check failed", failure);
             } finally {

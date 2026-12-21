@@ -1,3 +1,48 @@
+## Service stability and responsiveness (21 Dec 2026)
+
+The reports were: the accessibility service switches itself off and Android shows it as malfunctioning
+(which happens when its process dies and Android marks it crashed), it does not survive a reboot, and the
+UI freezes or is very slow. Reading the code found several causes:
+
+- **The block screen was built and touched on a background thread.** `BlockerService` created the
+  `WindowManager` overlay and the PiP cover on its enforcement `HandlerThread` and held the engine lock
+  while building them. That thread is also the 1-second enforcement loop and contends with every UI
+  request, so input on the block screen could stall long enough for Android to kill the process. All
+  views, overlays and PiP covers now live on the main thread; the enforcement thread computes plain
+  snapshots and posts them, and button presses are posted back without ever taking the engine lock on the
+  main thread. Failures in any view callback are caught and recorded instead of ending the process.
+- **Scheduled focus locks made every decision O(10080 minutes).** `Engine.lockAt`/`scheduledLockEnd` walked
+  the week minute by minute (with `LocalDateTime` allocations) for every app, every second, every health
+  request and every widget refresh; `Settings.loosenedBy` did the same per-minute scan for every window
+  change. Both now use cached week bitmaps. A lock week bitmap matches the old minute-by-minute result,
+  including overnight, touching and full-week locks.
+- **The emergency duration sheet was rebuilt on every tick.** After the wait ended, the "wait finished"
+  branch ran again on every check, clearing and re-creating the 1/2/5-minute buttons (and changing the
+  request id). It is now shown once per wait with a stable request id; duplicate taps are ignored.
+- **Engine lock contention.** `Bridge` no longer reads the whole stats table, computes gaps or captures
+  the widget while holding the engine lock; the widget snapshot is queued on its own worker. `Core.boot`
+  caches the boot count (it was a settings-provider call per app per check), and `EmergencyNotify` skips
+  binder calls when nothing changed.
+- **Window scans.** System windows are no longer asked for their accessibility root (that is a synchronous
+  interaction with SystemUI, up to 5 s each, on every scan); fallback root lookups are cached per window.
+  A refresh requested while a scan is in flight is remembered, and a slow in-flight scan keeps the block
+  screen up instead of uncovering the blocked app or reporting a false failure. A snapshot taken before
+  Leave or an emergency session is ignored.
+- **Automatic recovery from Android's crashed state.** Android marks an enabled accessibility service as
+  crashed after its process dies and then does not bind it again until it is removed from and added back
+  to `ENABLED_ACCESSIBILITY_SERVICES`. With the adb-granted `WRITE_SECURE_SETTINGS` permission, `Health`
+  now notices an enabled-but-not-running or stalled service (on app open/resume and the 15-minute check)
+  and toggles that setting to clear the crashed state and rebind. `Health` still waits before toggling so
+  normal boot/startup is not disturbed, and recovery stays within the broadcast deadline.
+- **UI responsiveness.** App icons in the list load asynchronously, large cached lists are compared by
+  identity in the redraw signature instead of hashing every stats row, the manufacturer lookup is cached,
+  and "Refresh connection" now also asks the service to recover.
+
+Verified: portable checks (now 412 reliability and 2958 advanced checks, including the indexed lock week
+and loosening equivalence), all Android Java compiles against API 35, real Kivy UI smoke tests at 1x and
+1.3x text, and an ad-hoc real icon load in the app list. Not verified on a phone; the existing device
+checks in TESTING.md still apply, especially reboot, service off/on and long idle.
+
 # Accessibility service stays connected (20 Dec 2026)
 
 Causes found by reading the code, and what changed. Nothing here has run on a phone.
